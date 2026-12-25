@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, Snowflake, X, XCircle } from 'lucide-react';
+import { AlertTriangle, BarChart3, CheckCircle2, Cpu, Snowflake, X, XCircle } from 'lucide-react';
 import { fetchCallById, formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
 import type { HardwareSample, InferenceCall } from '../types';
 import { StatusBadge } from './LiveCallFeed';
@@ -52,12 +52,95 @@ function HardwareMiniChart({ samples }: { samples: HardwareSample[] }) {
   );
 }
 
+function getUnreliableReason(call: InferenceCall): string | null {
+  if (call.is_reliable_tps) return null;
+  if (call.status !== 'ok') return `Call status is ${call.status}; excluded from TPS averages.`;
+  if (call.api_type === 'openai' && call.tps === null) {
+    return 'Non-streaming /v1 call has no eval_duration, so TPS is n/a.';
+  }
+  if (call.output_tokens !== null && call.output_tokens < 15) {
+    return `Short reply (${call.output_tokens} output tokens < 15); excluded from default TPS averages.`;
+  }
+  if (call.generation_ms !== null && call.generation_ms < 150) {
+    return `Very short generation window (${Math.round(call.generation_ms)}ms < 150ms); excluded from default TPS averages.`;
+  }
+  return 'Marked unreliable (e.g. tool-calls-only burst or missing timing/token counts).';
+}
+
+function TimingBreakdownBar({ call }: { call: InferenceCall }) {
+  const wallMs = Math.max(0, call.completed_at - call.started_at);
+  const loadMs = call.load_ms ?? 0;
+  const genMs = call.generation_ms ?? 0;
+  const ttftRaw = call.ttft_ms ?? 0;
+  const prefillWaitMs = call.ttft_ms !== null ? Math.max(0, ttftRaw - loadMs) : 0;
+  const total = Math.max(wallMs, loadMs + prefillWaitMs + genMs, 1);
+
+  if (call.load_ms === null && call.ttft_ms === null && call.generation_ms === null) {
+    return null;
+  }
+
+  const loadPct = (loadMs / total) * 100;
+  const prefillPct = (prefillWaitMs / total) * 100;
+  const genPct = (genMs / total) * 100;
+
+  return (
+    <div className="timing-breakdown">
+      <div className="detail-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <span>Timing Breakdown</span>
+        <span className="mono">{formatMs(wallMs)} wall</span>
+      </div>
+      <div className="timing-track" role="img" aria-label="Call timing breakdown">
+        {loadPct > 0 && (
+          <div
+            className="timing-seg load"
+            style={{ width: `${Math.min(100, loadPct)}%` }}
+            title={`Load: ${formatMs(call.load_ms)}`}
+          />
+        )}
+        {prefillPct > 0 && (
+          <div
+            className="timing-seg prefill"
+            style={{ width: `${Math.min(100, prefillPct)}%` }}
+            title={`Prefill / TTFT wait: ${formatMs(prefillWaitMs)}`}
+          />
+        )}
+        {genPct > 0 && (
+          <div
+            className="timing-seg gen"
+            style={{ width: `${Math.min(100, genPct)}%` }}
+            title={`Generation: ${formatMs(call.generation_ms)}`}
+          />
+        )}
+      </div>
+      <div className="timing-legend mono">
+        <span className="legend-item">
+          <span className="timing-dot load" />
+          Load {formatMs(call.load_ms)}
+        </span>
+        <span className="legend-item">
+          <span className="timing-dot prefill" />
+          TTFT {formatMs(call.ttft_ms)}
+        </span>
+        <span className="legend-item">
+          <span className="timing-dot gen" />
+          Gen {formatMs(call.generation_ms)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 interface CallDetailDrawerProps {
   callId: string | null;
   onClose: () => void;
+  onOpenBenchmarkRun?: (runId: string) => void;
 }
 
-export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
+export function CallDetailDrawer({
+  callId,
+  onClose,
+  onOpenBenchmarkRun,
+}: CallDetailDrawerProps) {
   const [call, setCall] = useState<InferenceCall | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,6 +247,44 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
                   <span>
                     Only <strong className="mono">{call.model_vram_pct.toFixed(1)}%</strong> of this model fit in VRAM; the remainder ran in system RAM.
                   </span>
+                </div>
+              )}
+
+              {!call.is_reliable_tps && (
+                <div className="callout warn">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>{getUnreliableReason(call)}</span>
+                </div>
+              )}
+
+              <TimingBreakdownBar call={call} />
+
+              {call.benchmark_run_id && (
+                <div className="benchmark-context-box">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span className="detail-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <BarChart3 size={11} aria-hidden="true" />
+                      <span>Benchmark Trial Context</span>
+                    </span>
+                    {onOpenBenchmarkRun && (
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => onOpenBenchmarkRun(call.benchmark_run_id!)}
+                      >
+                        Open benchmark
+                      </button>
+                    )}
+                  </div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    run: {call.benchmark_run_id}
+                    {call.benchmark_prompt ? ` · ${call.benchmark_prompt.prompt_set} / ${call.benchmark_prompt.task_type ?? 'general'}` : ''}
+                  </div>
+                  {call.benchmark_prompt && (
+                    <pre className="code-block" style={{ maxHeight: 110 }}>
+                      {call.benchmark_prompt.prompt_text}
+                    </pre>
+                  )}
                 </div>
               )}
 

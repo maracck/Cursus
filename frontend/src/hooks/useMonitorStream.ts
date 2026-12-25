@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMetrics } from '../api';
 import type {
   ActiveCall,
+  BenchmarkEventPayload,
   CallProgressPayload,
   HardwareReading,
   InferenceCall,
@@ -60,6 +61,8 @@ export interface MonitorStreamState {
   paused: boolean;
   bufferedCount: number;
   newCallIds: Set<string>;
+  benchmarkEvent: BenchmarkEventPayload | null;
+  benchmarkRevision: number;
   togglePause: () => void;
   refreshMetrics: () => Promise<void>;
 }
@@ -95,6 +98,8 @@ export function useMonitorStream(): MonitorStreamState {
   const [paused, setPaused] = useState(false);
   const [bufferedCount, setBufferedCount] = useState(0);
   const [newCallIds, setNewCallIds] = useState<Set<string>>(() => new Set());
+  const [benchmarkEvent, setBenchmarkEvent] = useState<BenchmarkEventPayload | null>(null);
+  const [benchmarkRevision, setBenchmarkRevision] = useState(0);
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
@@ -278,6 +283,28 @@ export function useMonitorStream(): MonitorStreamState {
         void refreshMetrics();
       });
 
+      const handleBenchmarkEvent = (
+        eventType: BenchmarkEventPayload['event_type'],
+        evt: Event,
+      ) => {
+        if (disposed) return;
+        const data = JSON.parse(
+          (evt as MessageEvent<string>).data,
+        ) as Omit<BenchmarkEventPayload, 'event_type'>;
+        setBenchmarkEvent({ ...data, event_type: eventType });
+        setBenchmarkRevision((rev) => rev + 1);
+      };
+
+      source.addEventListener('benchmark_started', (evt) =>
+        handleBenchmarkEvent('benchmark_started', evt),
+      );
+      source.addEventListener('benchmark_progress', (evt) =>
+        handleBenchmarkEvent('benchmark_progress', evt),
+      );
+      source.addEventListener('benchmark_completed', (evt) =>
+        handleBenchmarkEvent('benchmark_completed', evt),
+      );
+
       source.addEventListener('error', () => {
         if (disposed) return;
         setConnection('reconnecting');
@@ -313,6 +340,8 @@ export function useMonitorStream(): MonitorStreamState {
     paused,
     bufferedCount,
     newCallIds,
+    benchmarkEvent,
+    benchmarkRevision,
     togglePause,
     refreshMetrics,
   };

@@ -11,11 +11,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.adapters.ollama import OllamaAdapter
+from app.benchmarks import BenchmarkRunner
 from app.config import Settings, load_settings
 from app.db import DatabaseManager
 from app.events import LiveEventHub
 from app.hardware import HardwarePoller, HardwareReader, SystemHardwareReader
-from app.routes import calls, metrics, proxy, stream
+from app.routes import benchmarks, calls, metrics, proxy, stream
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -58,6 +59,13 @@ def create_app(
             enabled=resolved_settings.hardware_polling_enabled,
         )
         events.set_on_call_started(poller.notify_call_started)
+        benchmark_runner = BenchmarkRunner(
+            settings=resolved_settings,
+            http_client=client,
+            adapter=adapter,
+            db=db,
+            events=events,
+        )
 
         await db.start()
         await poller.start()
@@ -68,10 +76,12 @@ def create_app(
         app.state.adapter = adapter
         app.state.db = db
         app.state.poller = poller
+        app.state.benchmark_runner = benchmark_runner
 
         try:
             yield
         finally:
+            await benchmark_runner.stop()
             events.set_on_call_started(None)
             await poller.stop()
             await db.stop()
@@ -80,7 +90,7 @@ def create_app(
 
     app = FastAPI(
         title="Local AI Agent Monitor Proxy",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -97,6 +107,7 @@ def create_app(
     )
     app.include_router(calls.router)
     app.include_router(metrics.router)
+    app.include_router(benchmarks.router)
     app.include_router(stream.router)
     app.include_router(proxy.router)
 

@@ -724,3 +724,60 @@ class OllamaAdapter(EngineAdapter):
             "ollama_version": ollama_version,
             "loaded_models": loaded_models,
         }
+
+    async def list_available_models(self) -> list[dict[str, Any]]:
+        try:
+            resp = await self._client.get(
+                f"{self.base_url}/api/tags",
+                timeout=self._metadata_timeout,
+            )
+            if resp.status_code >= 400:
+                return []
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("Ollama /api/tags lookup failed: %s", exc)
+            return []
+
+        raw_models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            return []
+
+        results: list[dict[str, Any]] = []
+        for entry in raw_models:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or entry.get("model") or "").strip()
+            if not name:
+                continue
+            model = str(entry.get("model") or name).strip()
+            size = entry.get("size")
+            size_mb = (
+                round(float(size) / (1024 * 1024), 1)
+                if isinstance(size, (int, float))
+                else None
+            )
+            details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+            quant_raw = details.get("quantization_level")
+            quant = quant_raw.strip() if isinstance(quant_raw, str) and quant_raw.strip() else None
+            if quant is not None:
+                self._quantization_cache[name] = quant
+                if model != name:
+                    self._quantization_cache[model] = quant
+            param_raw = details.get("parameter_size")
+            parameter_size = (
+                param_raw.strip() if isinstance(param_raw, str) and param_raw.strip() else None
+            )
+            family_raw = details.get("family")
+            family = family_raw.strip() if isinstance(family_raw, str) and family_raw.strip() else None
+            results.append(
+                {
+                    "name": name,
+                    "model": model,
+                    "size_mb": size_mb,
+                    "quantization": quant,
+                    "parameter_size": parameter_size,
+                    "family": family,
+                }
+            )
+        results.sort(key=lambda item: item["name"].lower())
+        return results

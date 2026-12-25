@@ -115,6 +115,40 @@ class MockOllamaState:
             "deepseek-r1:1.5b": "Q4_K_M",
         }
     )
+    tags_models: list[dict[str, Any]] = field(
+        default_factory=lambda: [
+            {
+                "name": "llama3.2:3b",
+                "model": "llama3.2:3b",
+                "size": 2_000_000_000,
+                "details": {
+                    "quantization_level": "Q4_K_M",
+                    "parameter_size": "3B",
+                    "family": "llama",
+                },
+            },
+            {
+                "name": "llama3.2:8b",
+                "model": "llama3.2:8b",
+                "size": 8_500_000_000,
+                "details": {
+                    "quantization_level": "Q8_0",
+                    "parameter_size": "8B",
+                    "family": "llama",
+                },
+            },
+            {
+                "name": "deepseek-r1:1.5b",
+                "model": "deepseek-r1:1.5b",
+                "size": 1_100_000_000,
+                "details": {
+                    "quantization_level": "Q4_K_M",
+                    "parameter_size": "1.5B",
+                    "family": "qwen2",
+                },
+            },
+        ]
+    )
     show_call_counts: dict[str, int] = field(default_factory=dict)
     received_openai_bodies: list[dict[str, Any]] = field(default_factory=list)
     received_openai_headers: list[dict[str, str]] = field(default_factory=list)
@@ -126,6 +160,8 @@ class MockOllamaState:
     native_load_duration_ns: int = 120_000_000
     native_eval_count: int = 30
     native_eval_duration_ns: int = 600_000_000
+    native_model_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+    native_model_call_counts: dict[str, int] = field(default_factory=dict)
 
     upstream_closed_event: threading.Event = field(default_factory=threading.Event)
     upstream_started_event: threading.Event = field(default_factory=threading.Event)
@@ -153,6 +189,10 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
         if state.ps_status != 200:
             return JSONResponse(status_code=state.ps_status, content={"error": "ps unavailable"})
         return {"models": state.ps_models}
+
+    @app.get("/api/tags")
+    async def api_tags():
+        return {"models": state.tags_models}
 
     @app.post("/api/show")
     async def api_show(request: Request):
@@ -322,7 +362,24 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
         body = await request.json()
         state.received_native_bodies.append(body)
         state.received_native_headers.append({k.lower(): v for k, v in request.headers.items()})
-        mode = state.native_mode
+        model_name = str(body.get("model") or "")
+        call_idx = state.native_model_call_counts.get(model_name, 0)
+        state.native_model_call_counts[model_name] = call_idx + 1
+
+        profile = state.native_model_profiles.get(model_name) or {}
+
+        def _pick(key: str, default: Any) -> Any:
+            seq_key = f"{key}_seq"
+            if seq_key in profile and isinstance(profile[seq_key], list) and profile[seq_key]:
+                seq = profile[seq_key]
+                return seq[min(call_idx, len(seq) - 1)]
+            return profile.get(key, default)
+
+        mode = str(_pick("mode", state.native_mode))
+        load_duration_ns = int(_pick("load_duration_ns", state.native_load_duration_ns))
+        eval_count = int(_pick("eval_count", state.native_eval_count))
+        eval_duration_ns = int(_pick("eval_duration_ns", state.native_eval_duration_ns))
+        first_token_delay_s = float(_pick("first_token_delay_s", 0.05))
         is_stream = bool(body.get("stream", True))
 
         if mode == "http_404":
@@ -330,13 +387,13 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
 
         if not is_stream:
             return {
-                "model": body.get("model", ""),
+                "model": model_name,
                 "message": {"role": "assistant", "content": "Non-streaming native reply"},
                 "done": True,
-                "load_duration": state.native_load_duration_ns,
+                "load_duration": load_duration_ns,
                 "prompt_eval_count": 14,
-                "eval_count": state.native_eval_count,
-                "eval_duration": state.native_eval_duration_ns,
+                "eval_count": eval_count,
+                "eval_duration": eval_duration_ns,
             }
 
         async def gen():
@@ -345,7 +402,7 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 if mode == "stream_error":
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": ""},
                             "done": False,
                         }
@@ -356,7 +413,7 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 if mode == "truncated":
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": "part"},
                             "done": False,
                         }
@@ -366,7 +423,7 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 if mode == "slow_hang":
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": "first"},
                             "done": False,
                         }
@@ -375,20 +432,20 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                         await asyncio.sleep(0.05)
                         yield _ndjson(
                             {
-                                "model": body.get("model", ""),
+                                "model": model_name,
                                 "message": {"role": "assistant", "content": f" t{i}"},
                                 "done": False,
                             }
                         )
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": ""},
                             "done": True,
-                            "load_duration": state.native_load_duration_ns,
+                            "load_duration": load_duration_ns,
                             "prompt_eval_count": 10,
-                            "eval_count": state.native_eval_count,
-                            "eval_duration": state.native_eval_duration_ns,
+                            "eval_count": eval_count,
+                            "eval_duration": eval_duration_ns,
                         }
                     )
                     return
@@ -396,15 +453,15 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 if mode == "thinking_first":
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": ""},
                             "done": False,
                         }
                     )
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(first_token_delay_s)
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "thinking": "hmm..."},
                             "done": False,
                         }
@@ -412,20 +469,20 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                     await asyncio.sleep(0.05)
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": "42"},
                             "done": False,
                         }
                     )
                     yield _ndjson(
                         {
-                            "model": body.get("model", ""),
+                            "model": model_name,
                             "message": {"role": "assistant", "content": ""},
                             "done": True,
-                            "load_duration": state.native_load_duration_ns,
+                            "load_duration": load_duration_ns,
                             "prompt_eval_count": 12,
-                            "eval_count": state.native_eval_count,
-                            "eval_duration": state.native_eval_duration_ns,
+                            "eval_count": eval_count,
+                            "eval_duration": eval_duration_ns,
                         }
                     )
                     return
@@ -433,15 +490,15 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 # normal
                 yield _ndjson(
                     {
-                        "model": body.get("model", ""),
+                        "model": model_name,
                         "message": {"role": "assistant", "content": ""},
                         "done": False,
                     }
                 )
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(first_token_delay_s)
                 yield _ndjson(
                     {
-                        "model": body.get("model", ""),
+                        "model": model_name,
                         "message": {"role": "assistant", "content": "Hello "},
                         "done": False,
                     }
@@ -449,20 +506,20 @@ def build_mock_ollama_app(state: MockOllamaState) -> FastAPI:
                 await asyncio.sleep(0.05)
                 yield _ndjson(
                     {
-                        "model": body.get("model", ""),
+                        "model": model_name,
                         "message": {"role": "assistant", "content": "Ollama!"},
                         "done": False,
                     }
                 )
                 yield _ndjson(
                     {
-                        "model": body.get("model", ""),
+                        "model": model_name,
                         "message": {"role": "assistant", "content": ""},
                         "done": True,
-                        "load_duration": state.native_load_duration_ns,
+                        "load_duration": load_duration_ns,
                         "prompt_eval_count": 15,
-                        "eval_count": state.native_eval_count,
-                        "eval_duration": state.native_eval_duration_ns,
+                        "eval_count": eval_count,
+                        "eval_duration": eval_duration_ns,
                     }
                 )
             finally:

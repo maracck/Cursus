@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BarChart3 } from 'lucide-react';
+import { BenchmarksView } from './components/BenchmarksView';
 import { CallDetailDrawer } from './components/CallDetailDrawer';
 import { CallsView } from './components/CallsView';
 import { LiveCallFeed } from './components/LiveCallFeed';
@@ -13,7 +13,20 @@ import type { NavTab } from './types';
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('live');
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
+  const [callsBenchmarkFilter, setCallsBenchmarkFilter] = useState<string | null>(null);
+  const [selectedBenchmarkRunId, setSelectedBenchmarkRunId] = useState<string | null>(null);
   const stream = useMonitorStream();
+
+  const handleOpenBenchmarkRun = (runId: string) => {
+    setSelectedCallId(null);
+    setSelectedBenchmarkRunId(runId);
+    setActiveTab('benchmarks');
+  };
+
+  const handleInspectRunCalls = (runId: string) => {
+    setCallsBenchmarkFilter(runId);
+    setActiveTab('calls');
+  };
 
   return (
     <div className="app-shell">
@@ -54,25 +67,30 @@ export function App() {
         )}
 
         {activeTab === 'calls' && (
-          <CallsView onSelectCall={setSelectedCallId} />
+          <CallsView
+            onSelectCall={setSelectedCallId}
+            selectedCallId={selectedCallId}
+            benchmarkRunIdFilter={callsBenchmarkFilter}
+            onClearBenchmarkRunFilter={() => setCallsBenchmarkFilter(null)}
+            onOpenBenchmarkRun={handleOpenBenchmarkRun}
+          />
         )}
 
         {activeTab === 'benchmarks' && (
-          <section className="panel placeholder-card" aria-label="Benchmarks coming in Phase 4">
-            <BarChart3 size={28} color="var(--cyan)" aria-hidden="true" />
-            <h2 style={{ margin: 0, fontSize: 16, color: 'var(--text)' }}>Benchmarks (Phase 4)</h2>
-            <p style={{ margin: 0, maxWidth: 460 }}>
-              Run repeated fixed-prompt trials across Ollama models and quantizations (for example{' '}
-              <span className="mono">qwen3:1.7b</span> vs <span className="mono">qwen3:4b</span>) and compare
-              median TPS, TTFT, and load times side by side.
-            </p>
-          </section>
+          <BenchmarksView
+            onSelectCall={setSelectedCallId}
+            onInspectRunCalls={handleInspectRunCalls}
+            initialRunId={selectedBenchmarkRunId}
+            benchmarkEvent={stream.benchmarkEvent}
+            benchmarkRevision={stream.benchmarkRevision}
+          />
         )}
       </main>
 
       <CallDetailDrawer
         callId={selectedCallId}
         onClose={() => setSelectedCallId(null)}
+        onOpenBenchmarkRun={handleOpenBenchmarkRun}
       />
     </div>
   );

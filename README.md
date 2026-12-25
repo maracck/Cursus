@@ -2,7 +2,7 @@
 
 Self-hosted dashboard and timing proxy for local **Ollama** inference calls on `127.0.0.1`.
 
-## Status: Phase 3 (Hardware Poller & Shared-Axis Timeline)
+## Status: Phase 4 (History & Benchmarks)
 
 - FastAPI timing proxy for:
   - `POST /v1/chat/completions` (OpenAI-compatible SSE & non-streaming)
@@ -14,18 +14,24 @@ Self-hosted dashboard and timing proxy for local **Ollama** inference calls on `
   - Gracefully falls back to `psutil-only` (RAM only, GPU fields `n/a`) when NVML or an NVIDIA GPU is unavailable (including CI runners).
 - Monitoring & dashboard endpoints:
   - `GET /health`
-  - `GET /calls` (filterable by `agent_name`, `model`, `task_type`, `status`; includes `hardware_summary`)
-  - `GET /calls/{id}` (includes matched `hardware_samples` and `hardware_summary`)
+  - `GET /calls` (full-text `q` search, facet dropdowns, filters for `agent_name`, `model`, `quantization`, `task_type`, `status`, `api_type`, `reliable_only`, `cold_start`, `benchmark_run_id`, `exclude_benchmarks`, `since_ms`/`until_ms`, sorting, pagination; includes `hardware_summary` and `facets`)
+  - `GET /calls/{id}` (includes matched `hardware_samples`, `hardware_summary`, and `benchmark_prompt` context)
   - `GET /metrics` (aggregated TPS/TTFT by task type, model, and agent; enriched `timeline` points and recent `hardware_samples`)
+  - `GET /benchmarks/presets` (built-in fixed prompt sets: `quick`, `standard`, `coding`)
+  - `GET /benchmarks/models` (installed Ollama models from `/api/tags` plus previously seen models)
+  - `GET /benchmarks` (run history with per-model median TPS/TTFT/load summaries)
+  - `POST /benchmarks` (start repeated fixed-prompt trials across models via native `/api/chat`)
+  - `GET /benchmarks/{id}` (side-by-side median TPS, warm TTFT, load time, VRAM %, matched hardware, per-prompt matrix, and individual trials)
+  - `POST /benchmarks/{id}/cancel` (cancel an active benchmark run and close upstream cleanly)
   - `GET /system/hardware` (Ollama online status, version, loaded models & VRAM share, live hardware reading, `poller_active`)
-  - `GET /stream` (Server-Sent Events: `snapshot`, `call_started`, `call_progress`, `call_completed`, `hardware_sample`, `system_status`)
+  - `GET /stream` (Server-Sent Events: `snapshot`, `call_started`, `call_progress`, `call_completed`, `hardware_sample`, `system_status`, `benchmark_started`, `benchmark_progress`, `benchmark_completed`)
 - Dark mission-control React + TypeScript UI (`frontend/`):
   - KPI tiles (`TPS`, `TTFT`, `VRAM`, `GPU / Temp`) with sparklines, live NVML gauges, RAM spill badge, and eased tabular numbers
   - Shared-axis TPS, GPU VRAM %, and GPU Util % timeline chart with time-window filters (`5m`, `15m`, `All`) and hover tooltips
   - Speed by task type horizontal bar chart
   - Live streaming call feed showing model VRAM share and matched hardware load (`GPU %` / `Peak VRAM` or `n/a`), pulsing active calls, slide-in completed rows, and `Pause feed` buffering
-  - Searchable/filterable `Calls` view and slide-over call detail drawer with matched hardware summary, dual-series mini chart, and sample table
-  - `Benchmarks` tab placeholder (Phase 4)
+  - Enhanced `Calls` inspector with debounced search, dynamic facet filters, reliability/cold-start/benchmark chips, sortable columns, pagination, timing breakdown bar, reliability notes, benchmark trial context, and matched hardware sample chart & table
+  - `Benchmarks` tab to compare Ollama models and quantizations side by side on fixed or custom prompt sets with live SSE progress, cancellation, median TPS/TTFT bars, per-prompt matrix, and drill-down into individual trials
 - SQLite in **WAL mode** with a single-writer async queue and schema prepared for all V1 tables (`inference_calls`, `hardware_samples`, `benchmark_runs`, `benchmark_prompts`).
 - Strict localhost defaults (`127.0.0.1:8787` proxying to `http://127.0.0.1:11434`).
 - Prompt/response text capture disabled by default (`STORE_PROMPTS=false`).

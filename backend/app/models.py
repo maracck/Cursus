@@ -18,6 +18,10 @@ def new_call_id() -> str:
     return str(uuid.uuid4())
 
 
+def new_benchmark_run_id() -> str:
+    return str(uuid.uuid4())
+
+
 @dataclass(slots=True)
 class InferenceCallRecord:
     id: str = field(default_factory=new_call_id)
@@ -168,4 +172,55 @@ class HardwareReading:
             "backend": self.backend,
             "sampled_at": self.sampled_at,
             "persisted": persisted,
+        }
+
+
+@dataclass(slots=True)
+class BenchmarkPromptRecord:
+    id: str
+    prompt_set: str
+    task_type: str | None
+    prompt_text: str
+
+    def to_db_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.id,
+            self.prompt_set,
+            self.task_type,
+            self.prompt_text,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "prompt_set": self.prompt_set,
+            "task_type": self.task_type,
+            "prompt_text": self.prompt_text,
+        }
+
+
+@dataclass(slots=True)
+class BenchmarkRunRecord:
+    id: str
+    prompt_set: str
+    repetitions: int
+    settings: str
+    created_at: int = field(default_factory=utc_now_ms)
+
+    def to_db_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.id,
+            self.prompt_set,
+            self.repetitions,
+            self.settings,
+            self.created_at,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "prompt_set": self.prompt_set,
+            "repetitions": self.repetitions,
+            "settings": self.settings,
+            "created_at": self.created_at,
         }

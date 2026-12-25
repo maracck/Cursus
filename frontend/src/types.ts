@@ -31,6 +31,7 @@ export interface InferenceCall {
   completed_at: number;
   hardware_summary?: HardwareSummary | null;
   hardware_samples?: HardwareSample[];
+  benchmark_prompt?: BenchmarkPromptInfo | null;
 }
 
 export interface ActiveCall {
@@ -184,3 +185,191 @@ export interface CallProgressPayload {
 
 export type StreamConnectionState = 'connecting' | 'live' | 'reconnecting';
 export type NavTab = 'live' | 'calls' | 'benchmarks';
+
+export type CallSortBy =
+  | 'started_at'
+  | 'tps'
+  | 'ttft_ms'
+  | 'load_ms'
+  | 'output_tokens'
+  | 'generation_ms';
+export type SortDir = 'asc' | 'desc';
+
+export interface CallsFacets {
+  models: string[];
+  agents: string[];
+  task_types: string[];
+  quantizations: string[];
+}
+
+export interface CallsResponse {
+  calls: InferenceCall[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: CallsFacets;
+}
+
+export interface BenchmarkPromptInfo {
+  id: string;
+  prompt_set: string;
+  task_type: string | null;
+  prompt_text: string;
+}
+
+export interface AvailableOllamaModel {
+  name: string;
+  model: string;
+  size_mb: number | null;
+  quantization: string | null;
+  parameter_size: string | null;
+  family: string | null;
+}
+
+export interface BenchmarkModelsResponse {
+  models: AvailableOllamaModel[];
+  known_models: string[];
+}
+
+export interface BenchmarkPreset {
+  id: string;
+  name: string;
+  description: string;
+  prompts: BenchmarkPromptInfo[];
+}
+
+export type BenchmarkStatus = 'running' | 'completed' | 'cancelled' | 'failed';
+
+export interface BenchmarkProgress {
+  status: BenchmarkStatus;
+  total_trials: number;
+  completed_trials: number;
+  failed_trials: number;
+  current_model: string | null;
+  current_prompt_id: string | null;
+  current_repetition: number | null;
+}
+
+export interface BenchmarkSettings {
+  models?: string[];
+  prompt_ids?: string[];
+  temperature?: number | null;
+  num_predict?: number | null;
+  seed?: number | null;
+  keep_alive?: string | null;
+  warmup?: boolean;
+  status?: BenchmarkStatus;
+  completed_at?: number | null;
+  error_message?: string | null;
+}
+
+export interface BenchmarkModelSummary {
+  model: string;
+  quantization: string | null;
+  total_trials: number;
+  ok_trials: number;
+  error_trials: number;
+  cancelled_trials: number;
+  reliable_trials: number;
+  cold_start_count: number;
+  tps_includes_unreliable: boolean;
+  median_tps: number | null;
+  mean_tps: number | null;
+  min_tps: number | null;
+  max_tps: number | null;
+  median_ttft_ms: number | null;
+  warm_median_ttft_ms: number | null;
+  median_load_ms: number | null;
+  max_load_ms: number | null;
+  median_generation_ms: number | null;
+  median_output_tokens: number | null;
+  avg_model_vram_pct: number | null;
+  avg_gpu_util_pct: number | null;
+  max_vram_used_mb: number | null;
+  tps_delta_pct: number | null;
+  ttft_delta_pct: number | null;
+}
+
+export interface BenchmarkPromptModelResult {
+  model: string;
+  quantization: string | null;
+  ok_trials: number;
+  error_trials: number;
+  reliable_trials: number;
+  median_tps: number | null;
+  median_ttft_ms: number | null;
+  warm_median_ttft_ms: number | null;
+  median_load_ms: number | null;
+  median_output_tokens: number | null;
+}
+
+export interface BenchmarkPromptComparison {
+  prompt_id: string;
+  task_type: string | null;
+  prompt_text: string;
+  models: BenchmarkPromptModelResult[];
+}
+
+export interface BenchmarkRunListItem {
+  id: string;
+  prompt_set: string;
+  repetitions: number;
+  created_at: number;
+  completed_at: number | null;
+  status: BenchmarkStatus;
+  error_message: string | null;
+  models: string[];
+  prompt_count: number;
+  total_trials: number;
+  completed_trials: number;
+  failed_trials: number;
+  settings: BenchmarkSettings;
+  model_summaries: Array<{
+    model: string;
+    quantization: string | null;
+    median_tps: number | null;
+    warm_median_ttft_ms: number | null;
+    median_load_ms: number | null;
+    ok_trials: number;
+    total_trials: number;
+  }>;
+}
+
+export interface BenchmarkRunsResponse {
+  runs: BenchmarkRunListItem[];
+  active_run_id: string | null;
+}
+
+export interface BenchmarkRunDetail {
+  id: string;
+  prompt_set: string;
+  repetitions: number;
+  created_at: number;
+  completed_at: number | null;
+  status: BenchmarkStatus;
+  error_message: string | null;
+  settings: BenchmarkSettings;
+  progress: BenchmarkProgress;
+  prompts: BenchmarkPromptInfo[];
+  by_model: BenchmarkModelSummary[];
+  by_prompt: BenchmarkPromptComparison[];
+  trials: InferenceCall[];
+}
+
+export interface BenchmarkCreatePayload {
+  models: string[];
+  prompt_set: string;
+  repetitions: number;
+  temperature: number;
+  num_predict: number | null;
+  seed: number | null;
+  keep_alive?: string | null;
+  warmup: boolean;
+  prompts?: Array<{ task_type: string; prompt_text: string }>;
+}
+
+export interface BenchmarkEventPayload extends BenchmarkProgress {
+  run_id: string;
+  event_type: 'benchmark_started' | 'benchmark_progress' | 'benchmark_completed';
+  error_message?: string | null;
+}
