@@ -1,0 +1,156 @@
+export type ApiType = 'openai' | 'native';
+export type CallStatus = 'ok' | 'error' | 'cancelled';
+export type TpsSource = 'engine' | 'proxy' | null;
+
+export interface InferenceCall {
+  id: string;
+  trace_id: string | null;
+  agent_name: string | null;
+  task_type: string | null;
+  model: string;
+  quantization: string | null;
+  engine: string;
+  api_type: ApiType;
+  status: CallStatus;
+  error_message: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  load_ms: number | null;
+  is_cold_start: boolean | null;
+  ttft_ms: number | null;
+  generation_ms: number | null;
+  tps: number | null;
+  tps_source: TpsSource;
+  is_reliable_tps: boolean;
+  model_vram_pct: number | null;
+  prompt_text: string | null;
+  response_text: string | null;
+  benchmark_run_id: string | null;
+  benchmark_prompt_id: string | null;
+  started_at: number;
+  completed_at: number;
+}
+
+export interface ActiveCall {
+  id: string;
+  model: string;
+  api_type: ApiType;
+  agent_name: string | null;
+  task_type: string | null;
+  trace_id: string | null;
+  is_cold_start: boolean | null;
+  model_vram_pct: number | null;
+  started_at: number;
+  ttft_ms: number | null;
+  elapsed_ms: number;
+  output_chunks: number;
+  state: 'streaming';
+}
+
+export interface LoadedModelInfo {
+  name: string;
+  size_mb: number | null;
+  size_vram_mb: number | null;
+  model_vram_pct: number | null;
+}
+
+export interface HardwareReading {
+  gpu_util_pct: number | null;
+  vram_used_mb: number | null;
+  ram_used_mb: number | null;
+  temperature_c: number | null;
+  sampled_at: number;
+}
+
+export interface SystemStatus {
+  ollama_online: boolean;
+  ollama_version: string | null;
+  loaded_models: LoadedModelInfo[];
+  hardware: HardwareReading | null;
+  poller_active: boolean;
+}
+
+export interface MetricsSummary {
+  total_calls: number;
+  ok_calls: number;
+  error_calls: number;
+  cancelled_calls: number;
+  reliable_calls: number;
+  avg_tps: number | null;
+  median_tps: number | null;
+  latest_tps: number | null;
+  warm_avg_ttft_ms: number | null;
+  cold_avg_ttft_ms: number | null;
+  cold_start_count: number;
+  latest_ttft_ms: number | null;
+  avg_load_ms: number | null;
+}
+
+export interface TaskTypeMetric {
+  task_type: string;
+  call_count: number;
+  reliable_count: number;
+  avg_tps: number | null;
+  median_tps: number | null;
+  warm_avg_ttft_ms: number | null;
+}
+
+export interface ModelMetric {
+  model: string;
+  quantization: string | null;
+  call_count: number;
+  reliable_count: number;
+  avg_tps: number | null;
+  median_tps: number | null;
+  warm_avg_ttft_ms: number | null;
+  avg_model_vram_pct: number | null;
+}
+
+export interface AgentMetric {
+  agent_name: string;
+  call_count: number;
+  reliable_count: number;
+  avg_tps: number | null;
+  warm_avg_ttft_ms: number | null;
+}
+
+export interface TimelinePoint {
+  id: string;
+  started_at: number;
+  completed_at: number;
+  model: string;
+  quantization: string | null;
+  task_type: string | null;
+  agent_name: string | null;
+  tps: number | null;
+  ttft_ms: number | null;
+  model_vram_pct: number | null;
+  is_cold_start: boolean | null;
+  is_reliable_tps: boolean;
+  output_tokens: number | null;
+}
+
+export interface MetricsPayload {
+  summary: MetricsSummary;
+  by_task_type: TaskTypeMetric[];
+  by_model: ModelMetric[];
+  by_agent: AgentMetric[];
+  timeline: TimelinePoint[];
+}
+
+export interface SnapshotPayload {
+  system: SystemStatus;
+  active_calls: ActiveCall[];
+  recent_calls: InferenceCall[];
+  metrics: MetricsPayload;
+}
+
+export interface CallProgressPayload {
+  id: string;
+  ttft_ms: number | null;
+  elapsed_ms: number;
+  output_chunks: number;
+}
+
+export type StreamConnectionState = 'connecting' | 'live' | 'reconnecting';
+export type NavTab = 'live' | 'calls' | 'benchmarks';

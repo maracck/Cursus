@@ -1,0 +1,35 @@
+[project]
+name = "local-ai-agent-monitor-backend"
+version = "0.2.0"
+description = "Local Ollama timing proxy and SQLite WAL storage for Local AI Agent Monitor"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.168.4",
+    "uvicorn[standard]==0.58.0",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "anyio==4.16.0",
+    "ruff==0.17.8",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"smoke_test_live.py" = ["E402"]

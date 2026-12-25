@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.adapters.ollama import OllamaAdapter
+from app.config import Settings, load_settings
+from app.db import DatabaseManager
+from app.events import LiveEventHub
+from app.routes import calls, metrics, proxy, stream
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+
+def create_app(
+    settings: Settings | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> FastAPI:
+    resolved_settings = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        owns_client = http_client is None
+        client = http_client or httpx.AsyncClient(
+            timeout=resolved_settings.upstream_timeout_s,
+            follow_redirects=False,
+        )
+        events = LiveEventHub()
+        adapter = OllamaAdapter(
+            base_url=resolved_settings.ollama_base_url,
+            http_client=client,
+            metadata_timeout_s=resolved_settings.metadata_timeout_s,
+        )
+        db = DatabaseManager(
+            db_path=resolved_settings.db_path,
+            enricher=adapter.enrich_record,
+            on_persisted=events.publish_call_completed,
+        )
+        await db.start()
+
+        app.state.settings = resolved_settings
+        app.state.http_client = client
+        app.state.events = events
+        app.state.adapter = adapter
+        app.state.db = db
+
+        try:
+            yield
+        finally:
+            await db.stop()
+            if owns_client:
+                await client.aclose()
+
+    app = FastAPI(
+        title="Local AI Agent Monitor Proxy",
+        version="0.2.0",
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+        ],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.include_router(calls.router)
+    app.include_router(metrics.router)
+    app.include_router(stream.router)
+    app.include_router(proxy.router)
+
+    index_file = FRONTEND_DIST / "index.html"
+    assets_dir = FRONTEND_DIST / "assets"
+    if index_file.is_file():
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        async def serve_dashboard():
+            return FileResponse(str(index_file))
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    cfg = load_settings()
+    uvicorn.run(app, host=cfg.host, port=cfg.port)
