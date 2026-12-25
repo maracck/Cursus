@@ -1,12 +1,13 @@
 import { AlertTriangle, Clock, Cpu, Gauge, HardDrive, Zap } from 'lucide-react';
 import { formatGiB, formatMs, formatNumber } from '../api';
 import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
-import type { MetricsPayload, SystemStatus } from '../types';
+import type { AlertThresholds, MetricsPayload, SystemStatus } from '../types';
 
 interface MetricTilesProps {
   metrics: MetricsPayload;
   system: SystemStatus;
   activeCallCount: number;
+  thresholds: AlertThresholds;
 }
 
 interface SparklineProps {
@@ -54,7 +55,7 @@ function Sparkline({ values, color, label }: SparklineProps) {
   );
 }
 
-export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesProps) {
+export function MetricTiles({ metrics, system, activeCallCount, thresholds }: MetricTilesProps) {
   const { summary, timeline } = metrics;
 
   const tpsTarget = summary.latest_tps ?? summary.avg_tps;
@@ -62,6 +63,17 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
 
   const ttftTarget = summary.latest_ttft_ms ?? summary.warm_avg_ttft_ms;
   const animatedTtft = useAnimatedNumber(ttftTarget);
+
+  const liveLowTps =
+    thresholds.enabled &&
+    thresholds.minTps > 0 &&
+    tpsTarget !== null &&
+    tpsTarget < thresholds.minTps;
+  const liveHighTtft =
+    thresholds.enabled &&
+    thresholds.maxTtftMs > 0 &&
+    ttftTarget !== null &&
+    ttftTarget > thresholds.maxTtftMs;
 
   const tpsSeries = timeline
     .filter((pt) => pt.is_reliable_tps && pt.tps !== null)
@@ -100,21 +112,34 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
   return (
     <section className="kpi-grid" aria-label="Live performance metrics">
       {/* TPS Tile */}
-      <div className="kpi-tile">
+      <div className={`kpi-tile ${liveLowTps ? 'kpi-tile-warn' : ''}`}>
         <div className="kpi-top">
           <span className="kpi-label">
-            <Zap size={13} color="var(--cyan)" aria-hidden="true" />
+            <Zap size={13} color={liveLowTps ? 'var(--amber)' : 'var(--cyan)'} aria-hidden="true" />
             <span>TPS (Live)</span>
           </span>
-          <span className="kpi-tag">
-            {activeCallCount > 0 ? `${activeCallCount} active` : `${summary.reliable_calls} reliable`}
-          </span>
+          {liveLowTps ? (
+            <span className="badge warn">
+              <AlertTriangle size={10} aria-hidden="true" />
+              <span>Low TPS (&lt; {thresholds.minTps})</span>
+            </span>
+          ) : (
+            <span className="kpi-tag">
+              {activeCallCount > 0 ? `${activeCallCount} active` : `${summary.reliable_calls} reliable`}
+            </span>
+          )}
         </div>
         <div className="kpi-value-row">
-          <span className="kpi-value cyan">{formatNumber(animatedTps, 1)}</span>
+          <span className={`kpi-value ${liveLowTps ? 'amber' : 'cyan'}`}>
+            {formatNumber(animatedTps, 1)}
+          </span>
           <span className="kpi-unit">tok/s</span>
         </div>
-        <Sparkline values={tpsSeries} color="#22d3ee" label="Recent reliable TPS sparkline" />
+        <Sparkline
+          values={tpsSeries}
+          color={liveLowTps ? '#f59e0b' : '#22d3ee'}
+          label="Recent reliable TPS sparkline"
+        />
         <div className="kpi-sub mono">
           <span>avg {formatNumber(summary.avg_tps, 1)}</span>
           <span>med {formatNumber(summary.median_tps, 1)}</span>
@@ -122,18 +147,35 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
       </div>
 
       {/* TTFT Tile */}
-      <div className="kpi-tile">
+      <div className={`kpi-tile ${liveHighTtft ? 'kpi-tile-warn' : ''}`}>
         <div className="kpi-top">
           <span className="kpi-label">
-            <Clock size={13} color="var(--text-muted)" aria-hidden="true" />
+            <Clock
+              size={13}
+              color={liveHighTtft ? 'var(--amber)' : 'var(--text-muted)'}
+              aria-hidden="true"
+            />
             <span>TTFT (Warm)</span>
           </span>
-          <span className="kpi-tag">{summary.cold_start_count} cold</span>
+          {liveHighTtft ? (
+            <span className="badge warn">
+              <AlertTriangle size={10} aria-hidden="true" />
+              <span>High TTFT (&gt; {formatMs(thresholds.maxTtftMs)})</span>
+            </span>
+          ) : (
+            <span className="kpi-tag">{summary.cold_start_count} cold</span>
+          )}
         </div>
         <div className="kpi-value-row">
-          <span className="kpi-value">{formatMs(animatedTtft)}</span>
+          <span className={`kpi-value ${liveHighTtft ? 'amber' : ''}`}>
+            {formatMs(animatedTtft)}
+          </span>
         </div>
-        <Sparkline values={ttftSeries} color="#8b9bb0" label="Recent warm TTFT sparkline" />
+        <Sparkline
+          values={ttftSeries}
+          color={liveHighTtft ? '#f59e0b' : '#8b9bb0'}
+          label="Recent warm TTFT sparkline"
+        />
         <div className="kpi-sub mono">
           <span>warm avg {formatMs(summary.warm_avg_ttft_ms)}</span>
           <span>load {formatMs(summary.avg_load_ms)}</span>
@@ -141,7 +183,7 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
       </div>
 
       {/* VRAM Tile */}
-      <div className="kpi-tile">
+      <div className={`kpi-tile ${vramWarn ? 'kpi-tile-warn' : ''}`}>
         <div className="kpi-top">
           <span className="kpi-label">
             <HardDrive size={13} color={vramWarn ? 'var(--amber)' : 'var(--cyan)'} aria-hidden="true" />
@@ -151,6 +193,11 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
             <span className="badge warn">
               <AlertTriangle size={10} aria-hidden="true" />
               <span>RAM spill</span>
+            </span>
+          ) : vramHigh ? (
+            <span className="badge warn">
+              <AlertTriangle size={10} aria-hidden="true" />
+              <span>High VRAM</span>
             </span>
           ) : hasNvmlVram ? (
             <span className="kpi-tag">
@@ -169,9 +216,13 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
         <div
           className="gauge-track"
           role="progressbar"
-          aria-valuenow={vramDisplayPct ?? 0}
+          aria-label="VRAM utilization"
+          aria-valuenow={Math.round(vramDisplayPct ?? 0)}
           aria-valuemin={0}
           aria-valuemax={100}
+          aria-valuetext={
+            vramDisplayPct !== null ? `${vramDisplayPct.toFixed(1)}% VRAM` : 'VRAM unavailable'
+          }
         >
           <div
             className={`gauge-fill ${vramWarn ? 'amber' : 'cyan'}`}
@@ -191,19 +242,30 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
       </div>
 
       {/* GPU Tile */}
-      <div className="kpi-tile">
+      <div className={`kpi-tile ${gpuHigh || tempHigh ? 'kpi-tile-warn' : ''}`}>
         <div className="kpi-top">
           <span className="kpi-label">
-            <Gauge size={13} color={gpuHigh ? 'var(--amber)' : 'var(--text-muted)'} aria-hidden="true" />
+            <Gauge
+              size={13}
+              color={gpuHigh || tempHigh ? 'var(--amber)' : 'var(--text-muted)'}
+              aria-hidden="true"
+            />
             <span>GPU / Temp</span>
           </span>
-          <span className="kpi-tag">
-            {system.poller_active
-              ? activeCallCount > 0
-                ? '500ms active'
-                : '2s idle'
-              : 'poller off'}
-          </span>
+          {gpuHigh ? (
+            <span className="badge warn">
+              <AlertTriangle size={10} aria-hidden="true" />
+              <span>High GPU</span>
+            </span>
+          ) : (
+            <span className="kpi-tag">
+              {system.poller_active
+                ? activeCallCount > 0
+                  ? '500ms active'
+                  : '2s idle'
+                : 'poller off'}
+            </span>
+          )}
         </div>
         <div className="kpi-value-row">
           <span className={`kpi-value ${gpuHigh ? 'amber' : ''}`}>
@@ -214,9 +276,13 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
         <div
           className="gauge-track"
           role="progressbar"
-          aria-valuenow={gpuUtilPct ?? 0}
+          aria-label="GPU utilization"
+          aria-valuenow={Math.round(gpuUtilPct ?? 0)}
           aria-valuemin={0}
           aria-valuemax={100}
+          aria-valuetext={
+            gpuUtilPct !== null ? `${gpuUtilPct.toFixed(0)}% GPU` : 'GPU utilization unavailable'
+          }
         >
           <div
             className={`gauge-fill ${gpuHigh ? 'amber' : 'cyan'}`}
@@ -237,7 +303,7 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
             ) : (
               <Cpu size={11} aria-hidden="true" />
             )}
-            {tempC !== null ? `${tempC.toFixed(1)} °C` : 'temp n/a'}
+            {tempC !== null ? `${tempC.toFixed(1)} °C${tempHigh ? ' · High' : ''}` : 'temp n/a'}
           </span>
           <span title={hw?.gpu_name ?? undefined} className="truncate-label">
             {compactGpuName ?? (hw?.backend === 'psutil-only' ? 'RAM-only' : 'n/a')}

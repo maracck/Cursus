@@ -90,7 +90,7 @@ def create_app(
 
     app = FastAPI(
         title="Local AI Agent Monitor Proxy",
-        version="0.4.0",
+        version="1.0.0",
         lifespan=lifespan,
     )
     app.add_middleware(

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, BarChart3, CheckCircle2, Cpu, Snowflake, X, XCircle } from 'lucide-react';
+import { evaluateCallAlerts } from '../alerts';
 import { fetchCallById, formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
-import type { HardwareSample, InferenceCall } from '../types';
+import type { AlertThresholds, HardwareSample, InferenceCall } from '../types';
 import { StatusBadge } from './LiveCallFeed';
 
 function HardwareMiniChart({ samples }: { samples: HardwareSample[] }) {
@@ -132,18 +133,22 @@ function TimingBreakdownBar({ call }: { call: InferenceCall }) {
 
 interface CallDetailDrawerProps {
   callId: string | null;
+  thresholds: AlertThresholds;
   onClose: () => void;
   onOpenBenchmarkRun?: (runId: string) => void;
 }
 
 export function CallDetailDrawer({
   callId,
+  thresholds,
   onClose,
   onOpenBenchmarkRun,
 }: CallDetailDrawerProps) {
   const [call, setCall] = useState<InferenceCall | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!callId) {
@@ -174,29 +179,48 @@ export function CallDetailDrawer({
 
   useEffect(() => {
     if (!callId) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
     const onKeyDown = (evt: KeyboardEvent) => {
       if (evt.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocusRef.current?.focus();
+    };
   }, [callId, onClose]);
 
   if (!callId) return null;
 
+  const callAlerts = call ? evaluateCallAlerts(call, thresholds) : null;
+
   return (
-    <div className="drawer-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Call details">
+    <div
+      className="drawer-backdrop"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="call-drawer-title"
+    >
       <div className="drawer" onClick={(evt) => evt.stopPropagation()}>
         <div className="drawer-header">
           <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
+            <div id="call-drawer-title" style={{ fontWeight: 600, fontSize: 14 }}>
               {call ? call.model : 'Loading call...'}
             </div>
             <div className="mono" style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 2 }}>
               {callId}
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close call details">
-            <X size={14} />
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label="Close call details"
+          >
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
 
@@ -238,6 +262,28 @@ export function CallDetailDrawer({
                 <div className="callout err">
                   <XCircle size={14} aria-hidden="true" />
                   <span className="mono">{call.error_message}</span>
+                </div>
+              )}
+
+              {callAlerts?.lowTps && (
+                <div className="callout warn">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    <strong>Low TPS alert:</strong>{' '}
+                    <span className="mono">{formatNumber(call.tps, 2)} tok/s</span> is below your
+                    threshold of <span className="mono">{thresholds.minTps} tok/s</span>.
+                  </span>
+                </div>
+              )}
+
+              {callAlerts?.highTtft && (
+                <div className="callout warn">
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>
+                    <strong>High TTFT alert:</strong>{' '}
+                    <span className="mono">{formatMs(call.ttft_ms)}</span> exceeds your threshold
+                    of <span className="mono">{formatMs(thresholds.maxTtftMs)}</span>.
+                  </span>
                 </div>
               )}
 

@@ -35,4 +35,5 @@ async def get_system_hardware(request: Request) -> dict[str, Any]:
         **status,
         "hardware": poller.latest_reading_dict(),
         "poller_active": poller.is_active,
+        "alert_defaults": request.app.state.settings.alert_defaults_dict(),
     }

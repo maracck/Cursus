@@ -7,7 +7,7 @@
   --border-strong: #2b3748;
   --text: #e6edf3;
   --text-muted: #8b9bb0;
-  --text-dim: #5e6d80;
+  --text-dim: #7b8ba0;
   --cyan: #22d3ee;
   --cyan-soft: rgba(34, 211, 238, 0.12);
   --cyan-border: rgba(34, 211, 238, 0.35);
@@ -1447,12 +1447,193 @@ body,
   }
 }
 
+/* Phase 5: Skip link, Focus, Threshold Alerts & Modal */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 100;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--cyan-border);
+  background: var(--bg);
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 12px;
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.main-content:focus {
+  outline: none;
+}
+
+.kpi-tile-warn {
+  border-color: var(--amber-border);
+}
+
+.alerts-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.alerts-btn:hover {
+  border-color: var(--cyan-border);
+  background: var(--surface-hover);
+}
+
+.alerts-btn.warn {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.alerts-btn.muted {
+  color: var(--text-muted);
+}
+
+.alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 12px;
+}
+
+.alert-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-metric {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.chart-point:focus-visible {
+  outline: none;
+}
+
+.chart-point:focus-visible circle {
+  stroke: #ffffff;
+  stroke-width: 2.5;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(4, 6, 9, 0.76);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: min(440px, 100%);
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  animation: modalFadeIn 160ms ease-out;
+}
+
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  background: rgba(8, 11, 15, 0.35);
+}
+
+.drawer {
+  animation: drawerSlideIn 180ms ease-out;
+}
+
+@keyframes modalFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .pulse-dot {
+    animation: none !important;
+    box-shadow: none !important;
+  }
+  .data-table tbody tr.slide-in {
+    animation: none !important;
+  }
+  .drawer,
+  .modal-card {
+    animation: none !important;
+    transition: none !important;
   }
 }

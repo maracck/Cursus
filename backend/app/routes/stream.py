@@ -44,6 +44,7 @@ async def stream_events(request: Request) -> StreamingResponse:
                     **system_status,
                     "hardware": poller.latest_reading_dict(),
                     "poller_active": poller.is_active,
+                    "alert_defaults": request.app.state.settings.alert_defaults_dict(),
                 },
                 "active_calls": events.get_active_calls(),
                 "recent_calls": recent_calls,
@@ -64,6 +65,7 @@ async def stream_events(request: Request) -> StreamingResponse:
                             **status,
                             "hardware": poller.latest_reading_dict(),
                             "poller_active": poller.is_active,
+                            "alert_defaults": request.app.state.settings.alert_defaults_dict(),
                         },
                     )
                     last_status_emit = time.monotonic()
@@ -81,6 +83,7 @@ async def stream_events(request: Request) -> StreamingResponse:
                             **status,
                             "hardware": poller.latest_reading_dict(),
                             "poller_active": poller.is_active,
+                            "alert_defaults": request.app.state.settings.alert_defaults_dict(),
                         },
                     )
                     last_status_emit = time.monotonic()

@@ -86,12 +86,26 @@ export interface HardwareReading extends HardwareSample {
   persisted?: boolean;
 }
 
+export interface AlertDefaults {
+  max_ttft_ms: number;
+  min_tps: number;
+  ignore_cold_starts: boolean;
+}
+
+export interface AlertThresholds {
+  enabled: boolean;
+  maxTtftMs: number;
+  minTps: number;
+  ignoreColdStarts: boolean;
+}
+
 export interface SystemStatus {
   ollama_online: boolean;
   ollama_version: string | null;
   loaded_models: LoadedModelInfo[];
   hardware: HardwareReading | null;
   poller_active: boolean;
+  alert_defaults?: AlertDefaults;
 }
 
 export interface MetricsSummary {

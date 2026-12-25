@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Lint backend
+        run: ruff check backend
+
+      - name: Test backend
+        working-directory: backend
+        run: pytest tests -v
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Typecheck and build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Package release bundles
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          mkdir -p release-artifacts/stage/frontend
+          cp -r backend release-artifacts/stage/backend
+          rm -rf release-artifacts/stage/backend/.venv release-artifacts/stage/backend/data release-artifacts/stage/backend/__pycache__
+          find release-artifacts/stage/backend -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \) -exec rm -rf {} +
+          cp -r frontend/dist release-artifacts/stage/frontend/dist
+          cp README.md release-artifacts/stage/README.md
+          cp -r Docs release-artifacts/stage/Docs
+          tar -czf "release-artifacts/local-ai-agent-monitor-${TAG_NAME}.tar.gz" -C release-artifacts/stage .
+          tar -czf "release-artifacts/frontend-dist-${TAG_NAME}.tar.gz" -C frontend dist
+          (cd release-artifacts/stage && zip -qr "../local-ai-agent-monitor-${TAG_NAME}.zip" .)
+          ls -lh release-artifacts/*.tar.gz release-artifacts/*.zip
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              "release-artifacts/local-ai-agent-monitor-${TAG_NAME}.tar.gz" \
+              "release-artifacts/local-ai-agent-monitor-${TAG_NAME}.zip" \
+              "release-artifacts/frontend-dist-${TAG_NAME}.tar.gz" \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "release-artifacts/local-ai-agent-monitor-${TAG_NAME}.tar.gz" \
+              "release-artifacts/local-ai-agent-monitor-${TAG_NAME}.zip" \
+              "release-artifacts/frontend-dist-${TAG_NAME}.tar.gz" \
+              --title "Local AI Agent Monitor ${TAG_NAME}" \
+              --generate-notes
+          fi

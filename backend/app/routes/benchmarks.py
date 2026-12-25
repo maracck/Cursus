@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from app.adapters.ollama import OllamaAdapter
 from app.benchmarks import (
@@ -12,6 +14,13 @@ from app.benchmarks import (
     BenchmarkValidationError,
 )
 from app.db import DatabaseManager
+from app.exports import (
+    build_benchmark_json_export,
+    render_benchmark_prompts_csv,
+    render_benchmark_summary_csv,
+    render_benchmark_trials_csv,
+    sanitize_filename_part,
+)
 
 router = APIRouter()
 
@@ -63,6 +72,57 @@ async def create_benchmark(request: Request, payload: BenchmarkCreateRequest) ->
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except BenchmarkValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/benchmarks/{run_id}/export")
+async def export_benchmark(
+    request: Request,
+    run_id: str,
+    format: Literal["csv", "json"] = Query(default="json"),
+    scope: Literal["summary", "prompts", "trials"] = Query(default="summary"),
+) -> Response:
+    db: DatabaseManager = request.app.state.db
+    runner: BenchmarkRunner = request.app.state.benchmark_runner
+    detail = await db.get_benchmark_run(run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Benchmark run not found")
+    live = runner.get_live_progress(run_id)
+    if live is not None:
+        detail["status"] = live["status"]
+        detail["progress"] = live
+
+    safe_set = sanitize_filename_part(str(detail.get("prompt_set") or "run"), fallback="run")
+    short_id = sanitize_filename_part(run_id[:8], fallback="id")
+
+    if format == "json":
+        payload = build_benchmark_json_export(detail)
+        return Response(
+            content=json.dumps(payload, indent=2, ensure_ascii=False),
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="benchmark-{safe_set}-{short_id}.json"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    if scope == "prompts":
+        csv_text = render_benchmark_prompts_csv(detail)
+        suffix = "-prompts"
+    elif scope == "trials":
+        csv_text = render_benchmark_trials_csv(detail)
+        suffix = "-trials"
+    else:
+        csv_text = render_benchmark_summary_csv(detail)
+        suffix = ""
+
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="benchmark-{safe_set}-{short_id}{suffix}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/benchmarks/{run_id}")

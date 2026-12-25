@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
-import { LineChart } from 'lucide-react';
+import { AlertTriangle, LineChart } from 'lucide-react';
+import { evaluateCallAlerts } from '../alerts';
 import { formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
-import type { HardwareReading, TimelinePoint } from '../types';
+import type { AlertThresholds, HardwareReading, TimelinePoint } from '../types';
 
 interface TimelineChartProps {
   timeline: TimelinePoint[];
   hardwareSamples: HardwareReading[];
   vramTotalMb: number | null;
+  thresholds: AlertThresholds;
   onSelectCall: (callId: string) => void;
 }
 
@@ -31,6 +33,7 @@ export function TimelineChart({
   timeline,
   hardwareSamples,
   vramTotalMb,
+  thresholds,
   onSelectCall,
 }: TimelineChartProps) {
   const [windowKey, setWindowKey] = useState<TimeWindow>('all');
@@ -134,6 +137,9 @@ export function TimelineChart({
 
   const hoveredCall =
     hoveredCallId !== null ? filteredCalls.find((pt) => pt.id === hoveredCallId) ?? null : null;
+  const hoveredCallAlerts = hoveredCall ? evaluateCallAlerts(hoveredCall, thresholds) : null;
+  const showMinTpsLine =
+    thresholds.enabled && thresholds.minTps > 0 && thresholds.minTps < maxTps;
   const hoveredSample =
     hoveredCall === null && hoveredSampleIdx !== null
       ? filteredSamples[hoveredSampleIdx] ?? null
@@ -200,6 +206,7 @@ export function TimelineChart({
                 key={key}
                 type="button"
                 className={`window-pill ${windowKey === key ? 'active' : ''}`}
+                aria-pressed={windowKey === key}
                 onClick={() => setWindowKey(key)}
               >
                 {key === 'all' ? 'All' : key}
@@ -330,17 +337,59 @@ export function TimelineChart({
                 />
               )}
 
+              {/* Horizontal Min TPS threshold line */}
+              {showMinTpsLine && (
+                <g aria-hidden="true">
+                  <line
+                    x1={PAD_L}
+                    y1={getTpsY(thresholds.minTps)}
+                    x2={VIEW_W - PAD_R}
+                    y2={getTpsY(thresholds.minTps)}
+                    stroke="#f59e0b"
+                    strokeOpacity="0.65"
+                    strokeWidth="1.25"
+                    strokeDasharray="6 4"
+                  />
+                  <text
+                    x={PAD_L + 6}
+                    y={Math.max(PAD_T + 10, getTpsY(thresholds.minTps) - 4)}
+                    fill="#f59e0b"
+                    fontSize="10"
+                    fontFamily="JetBrains Mono, Consolas, monospace"
+                  >
+                    min {thresholds.minTps} t/s
+                  </text>
+                </g>
+              )}
+
               {/* Call Points */}
               {filteredCalls.map((pt) => {
                 const x = getX(pt.started_at);
                 const isHovered = hoveredCallId === pt.id;
+                const alerts = evaluateCallAlerts(pt, thresholds);
+                const alertLabels: string[] = [];
+                if (alerts.lowTps) alertLabels.push('low TPS');
+                if (alerts.highTtft) alertLabels.push('high TTFT');
+                const ariaLabel = `${pt.model} at ${formatTime(pt.started_at)}, TPS ${formatNumber(pt.tps, 1)}, TTFT ${formatMs(pt.ttft_ms)}${alertLabels.length ? `, alert: ${alertLabels.join(' and ')}` : ''}. Press Enter for details.`;
                 return (
                   <g
                     key={pt.id}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={ariaLabel}
+                    className="chart-point"
                     style={{ cursor: 'pointer' }}
                     onMouseEnter={() => setHoveredCallId(pt.id)}
                     onMouseLeave={() => setHoveredCallId(null)}
+                    onFocus={() => setHoveredCallId(pt.id)}
+                    onBlur={() => setHoveredCallId(null)}
                     onClick={() => onSelectCall(pt.id)}
+                    onKeyDown={(evt) => {
+                      if (evt.key === 'Enter' || evt.key === ' ') {
+                        evt.preventDefault();
+                        onSelectCall(pt.id);
+                      }
+                    }}
                   >
                     {isHovered && (
                       <line
@@ -348,7 +397,7 @@ export function TimelineChart({
                         y1={PAD_T}
                         x2={x}
                         y2={PAD_T + INNER_H}
-                        stroke="#22d3ee"
+                        stroke={alerts.hasAny ? '#f59e0b' : '#22d3ee'}
                         strokeOpacity="0.45"
                         strokeWidth="1"
                       />
@@ -357,9 +406,15 @@ export function TimelineChart({
                       <circle
                         cx={x}
                         cy={getTpsY(pt.tps)}
-                        r={isHovered ? 5.5 : 3.5}
-                        fill={pt.is_reliable_tps ? '#22d3ee' : '#080b0f'}
-                        stroke="#22d3ee"
+                        r={isHovered ? 5.5 : alerts.hasAny ? 4.5 : 3.5}
+                        fill={
+                          alerts.hasAny
+                            ? '#f59e0b'
+                            : pt.is_reliable_tps
+                              ? '#22d3ee'
+                              : '#080b0f'
+                        }
+                        stroke={alerts.hasAny ? '#f59e0b' : '#22d3ee'}
                         strokeWidth="1.75"
                       />
                     )}
@@ -432,6 +487,31 @@ export function TimelineChart({
                     ? `${hoveredCall.avg_temperature_c.toFixed(1)}°C`
                     : 'n/a'}
                 </div>
+                {hoveredCallAlerts?.hasAny && (
+                  <div
+                    style={{
+                      color: 'var(--amber)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      borderTop: '1px solid var(--amber-border)',
+                      paddingTop: 3,
+                    }}
+                  >
+                    <AlertTriangle size={11} aria-hidden="true" />
+                    <span>
+                      Alert:{' '}
+                      {[
+                        hoveredCallAlerts.lowTps ? `Low TPS (< ${thresholds.minTps})` : null,
+                        hoveredCallAlerts.highTtft
+                          ? `High TTFT (> ${formatMs(thresholds.maxTtftMs)})`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 

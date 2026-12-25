@@ -6,17 +6,21 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   History,
   Play,
   Plus,
   RefreshCw,
+  Snowflake,
   Square,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import {
+  buildBenchmarkExportUrl,
   cancelBenchmark,
+  downloadFromUrl,
   fetchBenchmarkById,
   fetchBenchmarkModels,
   fetchBenchmarkPresets,
@@ -123,6 +127,7 @@ export function BenchmarksView({
 
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trialsExpanded, setTrialsExpanded] = useState(true);
 
@@ -320,6 +325,25 @@ export function BenchmarksView({
       setError(err instanceof Error ? err.message : 'Failed to cancel benchmark run');
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const handleExportBenchmark = async (
+    runId: string,
+    format: 'csv' | 'json',
+    scope: 'summary' | 'prompts' | 'trials' = 'summary',
+  ) => {
+    setError(null);
+    const key = `${format}:${scope}`;
+    setExportingKey(key);
+    try {
+      const url = buildBenchmarkExportUrl(runId, format, scope);
+      const suffix = format === 'csv' && scope !== 'summary' ? `-${scope}` : '';
+      await downloadFromUrl(url, `benchmark-${runId.slice(0, 8)}${suffix}.${format}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to export benchmark baseline');
+    } finally {
+      setExportingKey(null);
     }
   };
 
@@ -735,6 +759,33 @@ export function BenchmarksView({
               <button
                 type="button"
                 className="btn-ghost"
+                disabled={exportingKey !== null}
+                onClick={() => void handleExportBenchmark(selectedRun.id, 'json')}
+              >
+                <Download size={11} aria-hidden="true" />
+                <span>{exportingKey === 'json:summary' ? 'Exporting…' : 'Export JSON'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={exportingKey !== null}
+                onClick={() => void handleExportBenchmark(selectedRun.id, 'csv', 'summary')}
+              >
+                <Download size={11} aria-hidden="true" />
+                <span>{exportingKey === 'csv:summary' ? 'Exporting…' : 'Export CSV'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={exportingKey !== null}
+                onClick={() => void handleExportBenchmark(selectedRun.id, 'csv', 'prompts')}
+              >
+                <Download size={11} aria-hidden="true" />
+                <span>{exportingKey === 'csv:prompts' ? 'Exporting…' : 'Prompts CSV'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
                 onClick={() => onInspectRunCalls(selectedRun.id)}
               >
                 Inspect in History
@@ -767,7 +818,15 @@ export function BenchmarksView({
                   {selectedRun.progress.completed_trials} / {selectedRun.progress.total_trials} trials
                 </span>
               </div>
-              <div className="gauge-track">
+              <div
+                className="gauge-track"
+                role="progressbar"
+                aria-label="Benchmark progress"
+                aria-valuemin={0}
+                aria-valuemax={Math.max(1, selectedRun.progress.total_trials)}
+                aria-valuenow={selectedRun.progress.completed_trials}
+                aria-valuetext={`${selectedRun.progress.completed_trials} of ${selectedRun.progress.total_trials} trials completed`}
+              >
                 <div
                   className="gauge-fill cyan"
                   style={{
@@ -887,9 +946,19 @@ export function BenchmarksView({
                                   : 'var(--text-muted)',
                             }}
                           >
-                            {m.avg_model_vram_pct !== null
-                              ? `${m.avg_model_vram_pct.toFixed(1)}%`
-                              : 'n/a'}
+                            {m.avg_model_vram_pct !== null ? (
+                              <span className="inline-metric">
+                                <span>{m.avg_model_vram_pct.toFixed(1)}%</span>
+                                {m.avg_model_vram_pct < 100 && (
+                                  <span className="badge warn" style={{ marginLeft: 5 }}>
+                                    <AlertTriangle size={10} aria-hidden="true" />
+                                    <span>spill</span>
+                                  </span>
+                                )}
+                              </span>
+                            ) : (
+                              'n/a'
+                            )}
                           </td>
                           <td className="num mono" style={{ color: 'var(--text-muted)' }}>
                             {m.avg_gpu_util_pct !== null || m.max_vram_used_mb !== null
@@ -902,12 +971,16 @@ export function BenchmarksView({
                             </span>
                             {m.error_trials + m.cancelled_trials > 0 && (
                               <span className="badge err" style={{ marginLeft: 5 }}>
-                                {m.error_trials + m.cancelled_trials} err
+                                <XCircle size={10} aria-hidden="true" />
+                                <span>{m.error_trials + m.cancelled_trials} err</span>
                               </span>
                             )}
                             {m.tps_includes_unreliable && (
-                              <div style={{ fontSize: 10, color: 'var(--amber)' }}>
-                                incl. short
+                              <div style={{ marginTop: 3 }}>
+                                <span className="badge warn">
+                                  <AlertTriangle size={10} aria-hidden="true" />
+                                  <span>incl. short</span>
+                                </span>
                               </div>
                             )}
                           </td>
@@ -1044,20 +1117,32 @@ export function BenchmarksView({
 
               {/* Individual Trials Table */}
               <div>
-                <button
-                  type="button"
-                  className="section-toggle"
-                  onClick={() => setTrialsExpanded((v) => !v)}
-                >
-                  {trialsExpanded ? (
-                    <ChevronDown size={13} aria-hidden="true" />
-                  ) : (
-                    <ChevronRight size={13} aria-hidden="true" />
-                  )}
-                  <span className="detail-label">
-                    Individual Trials ({selectedRun.trials.length}) — click any row for matched hardware samples
-                  </span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="section-toggle"
+                    aria-expanded={trialsExpanded}
+                    onClick={() => setTrialsExpanded((v) => !v)}
+                  >
+                    {trialsExpanded ? (
+                      <ChevronDown size={13} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={13} aria-hidden="true" />
+                    )}
+                    <span className="detail-label">
+                      Individual Trials ({selectedRun.trials.length}) — click any row for matched hardware samples
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={exportingKey !== null}
+                    onClick={() => void handleExportBenchmark(selectedRun.id, 'csv', 'trials')}
+                  >
+                    <Download size={11} aria-hidden="true" />
+                    <span>{exportingKey === 'csv:trials' ? 'Exporting…' : 'Trials CSV'}</span>
+                  </button>
+                </div>
 
                 {trialsExpanded && selectedRun.trials.length > 0 && (
                   <div
@@ -1082,8 +1167,19 @@ export function BenchmarksView({
                         {selectedRun.trials.map((trial) => {
                           const hw = trial.hardware_summary;
                           const hasHw = hw != null && hw.sample_count > 0;
+                          const unreliable = trial.status === 'ok' && !trial.is_reliable_tps;
                           return (
-                            <tr key={trial.id} onClick={() => onSelectCall(trial.id)}>
+                            <tr
+                              key={trial.id}
+                              tabIndex={0}
+                              onClick={() => onSelectCall(trial.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  onSelectCall(trial.id);
+                                }
+                              }}
+                            >
                               <td className="mono" style={{ color: 'var(--text-dim)' }}>
                                 {formatTime(trial.started_at)}
                               </td>
@@ -1102,21 +1198,29 @@ export function BenchmarksView({
                               <td
                                 className="num mono"
                                 style={{
-                                  color:
-                                    trial.status === 'ok' && !trial.is_reliable_tps
-                                      ? 'var(--amber)'
-                                      : 'var(--cyan)',
+                                  color: unreliable ? 'var(--amber)' : 'var(--cyan)',
                                 }}
                               >
-                                {formatNumber(trial.tps, 1)}
+                                <span className="inline-metric">
+                                  <span>{formatNumber(trial.tps, 1)}</span>
+                                  {unreliable && (
+                                    <span className="badge warn" style={{ marginLeft: 5 }}>
+                                      <AlertTriangle size={10} aria-hidden="true" />
+                                      <span>unrel.</span>
+                                    </span>
+                                  )}
+                                </span>
                               </td>
                               <td className="num mono">
-                                {formatMs(trial.ttft_ms)}
-                                {trial.is_cold_start && (
-                                  <span className="badge warn" style={{ marginLeft: 5 }}>
-                                    cold
-                                  </span>
-                                )}
+                                <span className="inline-metric">
+                                  <span>{formatMs(trial.ttft_ms)}</span>
+                                  {trial.is_cold_start && (
+                                    <span className="badge warn" style={{ marginLeft: 5 }}>
+                                      <Snowflake size={10} aria-hidden="true" />
+                                      <span>cold</span>
+                                    </span>
+                                  )}
+                                </span>
                               </td>
                               <td className="num mono">{formatMs(trial.load_ms)}</td>
                               <td className="num mono" style={{ color: 'var(--text-muted)' }}>

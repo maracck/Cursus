@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
@@ -39,6 +40,9 @@ class Settings:
     hardware_poll_interval_ms: int = 500
     hardware_idle_poll_interval_ms: int = 2000
     hardware_gpu_index: int = 0
+    alert_max_ttft_ms: float = 1500.0
+    alert_min_tps: float = 15.0
+    alert_ignore_cold_starts: bool = True
 
     def __post_init__(self) -> None:
         self.ollama_base_url = self.ollama_base_url.rstrip("/")
@@ -46,6 +50,15 @@ class Settings:
         self.hardware_poll_interval_ms = max(50, self.hardware_poll_interval_ms)
         self.hardware_idle_poll_interval_ms = max(100, self.hardware_idle_poll_interval_ms)
         self.hardware_gpu_index = max(0, self.hardware_gpu_index)
+        self.alert_max_ttft_ms = max(1.0, self.alert_max_ttft_ms)
+        self.alert_min_tps = max(0.1, self.alert_min_tps)
+
+    def alert_defaults_dict(self) -> dict[str, Any]:
+        return {
+            "max_ttft_ms": self.alert_max_ttft_ms,
+            "min_tps": self.alert_min_tps,
+            "ignore_cold_starts": self.alert_ignore_cold_starts,
+        }
 
 
 def load_settings() -> Settings:
@@ -64,4 +77,7 @@ def load_settings() -> Settings:
         hardware_poll_interval_ms=_parse_int(os.getenv("HARDWARE_POLL_INTERVAL_MS"), 500),
         hardware_idle_poll_interval_ms=_parse_int(os.getenv("HARDWARE_IDLE_POLL_INTERVAL_MS"), 2000),
         hardware_gpu_index=_parse_int(os.getenv("HARDWARE_GPU_INDEX"), 0),
+        alert_max_ttft_ms=_parse_float(os.getenv("ALERT_MAX_TTFT_MS"), 1500.0),
+        alert_min_tps=_parse_float(os.getenv("ALERT_MIN_TPS"), 15.0),
+        alert_ignore_cold_starts=_parse_bool(os.getenv("ALERT_IGNORE_COLD_STARTS"), default=True),
     )

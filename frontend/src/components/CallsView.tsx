@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -7,13 +7,33 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
+  Download,
   RefreshCw,
   RotateCcw,
   Search,
+  Snowflake,
   X,
 } from 'lucide-react';
-import { fetchCallsPage, formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
-import type { ApiType, CallSortBy, CallsFacets, InferenceCall, SortDir } from '../types';
+import { evaluateCallAlerts } from '../alerts';
+import {
+  buildCallsExportUrl,
+  downloadFromUrl,
+  fetchCallsPage,
+  formatGiB,
+  formatMs,
+  formatNumber,
+  formatPct,
+  formatTime,
+  type CallsQuery,
+} from '../api';
+import type {
+  AlertThresholds,
+  ApiType,
+  CallSortBy,
+  CallsFacets,
+  InferenceCall,
+  SortDir,
+} from '../types';
 import { StatusBadge } from './LiveCallFeed';
 
 interface CallsViewProps {
@@ -22,6 +42,7 @@ interface CallsViewProps {
   benchmarkRunIdFilter: string | null;
   onClearBenchmarkRunFilter: () => void;
   onOpenBenchmarkRun: (runId: string) => void;
+  thresholds: AlertThresholds;
 }
 
 const EMPTY_FACETS: CallsFacets = {
@@ -37,12 +58,14 @@ export function CallsView({
   benchmarkRunIdFilter,
   onClearBenchmarkRunFilter,
   onOpenBenchmarkRun,
+  thresholds,
 }: CallsViewProps) {
   const [calls, setCalls] = useState<InferenceCall[]>([]);
   const [total, setTotal] = useState(0);
   const [facets, setFacets] = useState<CallsFacets>(EMPTY_FACETS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(null);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
@@ -76,32 +99,53 @@ export function CallsView({
     }
   }, [benchmarkRunIdFilter]);
 
+  const currentQuery = useMemo<CallsQuery>(
+    () => ({
+      q: debouncedQ || undefined,
+      model: modelFilter || undefined,
+      quantization: quantFilter || undefined,
+      agent_name: agentFilter || undefined,
+      task_type: taskFilter || undefined,
+      api_type: apiFilter || undefined,
+      status: statusFilter || undefined,
+      reliable_only:
+        reliableFilter === 'reliable'
+          ? true
+          : reliableFilter === 'unreliable'
+            ? false
+            : undefined,
+      cold_start:
+        coldFilter === 'cold' ? true : coldFilter === 'warm' ? false : undefined,
+      benchmark_run_id: benchmarkRunIdFilter || undefined,
+      exclude_benchmarks: !benchmarkRunIdFilter && excludeBenchmarks ? true : undefined,
+      sort_by: sortBy,
+      sort_dir: sortDir,
+    }),
+    [
+      debouncedQ,
+      modelFilter,
+      quantFilter,
+      agentFilter,
+      taskFilter,
+      apiFilter,
+      statusFilter,
+      reliableFilter,
+      coldFilter,
+      benchmarkRunIdFilter,
+      excludeBenchmarks,
+      sortBy,
+      sortDir,
+    ],
+  );
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const data = await fetchCallsPage({
+        ...currentQuery,
         limit: pageSize,
         offset: page * pageSize,
-        q: debouncedQ || undefined,
-        model: modelFilter || undefined,
-        quantization: quantFilter || undefined,
-        agent_name: agentFilter || undefined,
-        task_type: taskFilter || undefined,
-        api_type: apiFilter || undefined,
-        status: statusFilter || undefined,
-        reliable_only:
-          reliableFilter === 'reliable'
-            ? true
-            : reliableFilter === 'unreliable'
-              ? false
-              : undefined,
-        cold_start:
-          coldFilter === 'cold' ? true : coldFilter === 'warm' ? false : undefined,
-        benchmark_run_id: benchmarkRunIdFilter || undefined,
-        exclude_benchmarks: !benchmarkRunIdFilter && excludeBenchmarks ? true : undefined,
-        sort_by: sortBy,
-        sort_dir: sortDir,
       });
       setCalls(data.calls);
       setTotal(data.total);
@@ -111,23 +155,25 @@ export function CallsView({
     } finally {
       setLoading(false);
     }
-  }, [
-    pageSize,
-    page,
-    debouncedQ,
-    modelFilter,
-    quantFilter,
-    agentFilter,
-    taskFilter,
-    apiFilter,
-    statusFilter,
-    reliableFilter,
-    coldFilter,
-    benchmarkRunIdFilter,
-    excludeBenchmarks,
-    sortBy,
-    sortDir,
-  ]);
+  }, [currentQuery, pageSize, page]);
+
+  const handleExport = async (format: 'csv' | 'json') => {
+    setError(null);
+    setExportingFormat(format);
+    try {
+      const url = buildCallsExportUrl(currentQuery, format);
+      await downloadFromUrl(url, `agent-monitor-calls.${format}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()}`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const flaggedOnPageCount = useMemo(
+    () => calls.filter((c) => evaluateCallAlerts(c, thresholds).hasAny).length,
+    [calls, thresholds],
+  );
 
   useEffect(() => {
     void load();
@@ -150,6 +196,11 @@ export function CallsView({
     ) : (
       <ArrowDown size={10} aria-hidden="true" />
     );
+  };
+
+  const getAriaSort = (col: CallSortBy): 'ascending' | 'descending' | 'none' => {
+    if (sortBy !== col) return 'none';
+    return sortDir === 'asc' ? 'ascending' : 'descending';
   };
 
   const hasActiveFilters = Boolean(
@@ -195,10 +246,28 @@ export function CallsView({
           <Search size={13} aria-hidden="true" />
           <span>Call Inspector</span>
         </h2>
-        <div className="panel-meta mono">
+        <div className="panel-meta mono" style={{ flexWrap: 'wrap' }}>
           <span>
             {total === 0 ? '0 matches' : `${startIdx}–${endIdx} of ${total}`}
           </span>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={exportingFormat !== null}
+            onClick={() => void handleExport('csv')}
+          >
+            <Download size={11} aria-hidden="true" />
+            <span>{exportingFormat === 'csv' ? 'Exporting…' : 'Export CSV'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={exportingFormat !== null}
+            onClick={() => void handleExport('json')}
+          >
+            <Download size={11} aria-hidden="true" />
+            <span>{exportingFormat === 'json' ? 'Exporting…' : 'Export JSON'}</span>
+          </button>
           {hasActiveFilters && (
             <button type="button" className="btn-ghost" onClick={resetFilters}>
               <RotateCcw size={11} aria-hidden="true" />
@@ -211,7 +280,7 @@ export function CallsView({
             onClick={() => void load()}
             aria-label="Refresh call history"
           >
-            <RefreshCw size={12} />
+            <RefreshCw size={12} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -340,6 +409,7 @@ export function CallsView({
         <button
           type="button"
           className={`filter-chip ${reliableFilter === 'reliable' ? 'active' : ''}`}
+          aria-pressed={reliableFilter === 'reliable'}
           onClick={() => {
             setReliableFilter((prev) => (prev === 'reliable' ? 'all' : 'reliable'));
             setPage(0);
@@ -350,6 +420,7 @@ export function CallsView({
         <button
           type="button"
           className={`filter-chip ${reliableFilter === 'unreliable' ? 'warn-active' : ''}`}
+          aria-pressed={reliableFilter === 'unreliable'}
           onClick={() => {
             setReliableFilter((prev) => (prev === 'unreliable' ? 'all' : 'unreliable'));
             setPage(0);
@@ -360,6 +431,7 @@ export function CallsView({
         <button
           type="button"
           className={`filter-chip ${coldFilter === 'warm' ? 'active' : ''}`}
+          aria-pressed={coldFilter === 'warm'}
           onClick={() => {
             setColdFilter((prev) => (prev === 'warm' ? 'all' : 'warm'));
             setPage(0);
@@ -370,6 +442,7 @@ export function CallsView({
         <button
           type="button"
           className={`filter-chip ${coldFilter === 'cold' ? 'warn-active' : ''}`}
+          aria-pressed={coldFilter === 'cold'}
           onClick={() => {
             setColdFilter((prev) => (prev === 'cold' ? 'all' : 'cold'));
             setPage(0);
@@ -381,6 +454,7 @@ export function CallsView({
           <button
             type="button"
             className={`filter-chip ${excludeBenchmarks ? 'active' : ''}`}
+            aria-pressed={excludeBenchmarks}
             onClick={() => {
               setExcludeBenchmarks((prev) => !prev);
               setPage(0);
@@ -388,6 +462,14 @@ export function CallsView({
           >
             Hide benchmark trials
           </button>
+        )}
+        {flaggedOnPageCount > 0 && (
+          <span className="badge warn" role="status">
+            <AlertTriangle size={10} aria-hidden="true" />
+            <span>
+              {flaggedOnPageCount} alert{flaggedOnPageCount === 1 ? '' : 's'} on page
+            </span>
+          </span>
         )}
         {benchmarkRunIdFilter && (
           <span className="filter-chip active" style={{ cursor: 'default' }}>
@@ -431,7 +513,7 @@ export function CallsView({
           <table className="data-table">
             <thead>
               <tr>
-                <th>
+                <th aria-sort={getAriaSort('started_at')}>
                   <button
                     type="button"
                     className={`sort-btn ${sortBy === 'started_at' ? 'active' : ''}`}
@@ -445,7 +527,7 @@ export function CallsView({
                 <th>Model</th>
                 <th>API</th>
                 <th>Task</th>
-                <th className="num">
+                <th className="num" aria-sort={getAriaSort('output_tokens')}>
                   <button
                     type="button"
                     className={`sort-btn num ${sortBy === 'output_tokens' ? 'active' : ''}`}
@@ -455,7 +537,7 @@ export function CallsView({
                     {renderSortIcon('output_tokens')}
                   </button>
                 </th>
-                <th className="num">
+                <th className="num" aria-sort={getAriaSort('tps')}>
                   <button
                     type="button"
                     className={`sort-btn num ${sortBy === 'tps' ? 'active' : ''}`}
@@ -465,7 +547,7 @@ export function CallsView({
                     {renderSortIcon('tps')}
                   </button>
                 </th>
-                <th className="num">
+                <th className="num" aria-sort={getAriaSort('ttft_ms')}>
                   <button
                     type="button"
                     className={`sort-btn num ${sortBy === 'ttft_ms' ? 'active' : ''}`}
@@ -475,7 +557,7 @@ export function CallsView({
                     {renderSortIcon('ttft_ms')}
                   </button>
                 </th>
-                <th className="num">
+                <th className="num" aria-sort={getAriaSort('load_ms')}>
                   <button
                     type="button"
                     className={`sort-btn num ${sortBy === 'load_ms' ? 'active' : ''}`}
@@ -495,6 +577,8 @@ export function CallsView({
                 const hwSum = call.hardware_summary;
                 const hasHw = hwSum != null && hwSum.sample_count > 0;
                 const isSelected = selectedCallId === call.id;
+                const unreliable = call.status === 'ok' && !call.is_reliable_tps;
+                const alerts = evaluateCallAlerts(call, thresholds);
                 return (
                   <tr
                     key={call.id}
@@ -541,26 +625,56 @@ export function CallsView({
                     <td
                       className="num mono"
                       style={{
-                        color:
-                          call.status === 'ok' && !call.is_reliable_tps
-                            ? 'var(--amber)'
-                            : 'var(--cyan)',
+                        color: unreliable || alerts.lowTps ? 'var(--amber)' : 'var(--cyan)',
                       }}
-                      title={
-                        call.status === 'ok' && !call.is_reliable_tps
-                          ? 'Unreliable TPS (short reply, tool-call-only, or non-streaming)'
-                          : undefined
-                      }
                     >
-                      {formatNumber(call.tps, 1)}
+                      <span className="inline-metric">
+                        <span>{formatNumber(call.tps, 1)}</span>
+                        {unreliable && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title="Unreliable TPS (short reply, tool-call-only, or non-streaming)"
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>unrel.</span>
+                          </span>
+                        )}
+                        {alerts.lowTps && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title={`Below minimum TPS threshold (${thresholds.minTps} tok/s)`}
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>low TPS</span>
+                          </span>
+                        )}
+                      </span>
                     </td>
-                    <td className="num mono">
-                      {formatMs(call.ttft_ms)}
-                      {call.is_cold_start && (
-                        <span className="badge warn" style={{ marginLeft: 5 }}>
-                          cold
-                        </span>
-                      )}
+                    <td
+                      className="num mono"
+                      style={{ color: alerts.highTtft ? 'var(--amber)' : undefined }}
+                    >
+                      <span className="inline-metric">
+                        <span>{formatMs(call.ttft_ms)}</span>
+                        {call.is_cold_start && (
+                          <span className="badge warn" style={{ marginLeft: 5 }}>
+                            <Snowflake size={10} aria-hidden="true" />
+                            <span>cold</span>
+                          </span>
+                        )}
+                        {alerts.highTtft && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title={`Above maximum TTFT threshold (${formatMs(thresholds.maxTtftMs)})`}
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>high TTFT</span>
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td className="num mono">{formatMs(call.load_ms)}</td>
                     <td
@@ -572,9 +686,19 @@ export function CallsView({
                             : 'var(--text-muted)',
                       }}
                     >
-                      {call.model_vram_pct !== null
-                        ? `${call.model_vram_pct.toFixed(1)}%`
-                        : 'n/a'}
+                      {call.model_vram_pct !== null ? (
+                        <span className="inline-metric">
+                          <span>{call.model_vram_pct.toFixed(1)}%</span>
+                          {call.model_vram_pct < 100 && (
+                            <span className="badge warn" style={{ marginLeft: 5 }}>
+                              <AlertTriangle size={10} aria-hidden="true" />
+                              <span>spill</span>
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        'n/a'
+                      )}
                     </td>
                     <td className="num mono" style={{ color: 'var(--text-muted)' }}>
                       {hasHw

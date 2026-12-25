@@ -165,6 +165,57 @@ export async function cancelBenchmark(id: string): Promise<BenchmarkRunDetail> {
   return (await resp.json()) as BenchmarkRunDetail;
 }
 
+export function buildCallsExportUrl(query: CallsQuery, format: 'csv' | 'json'): string {
+  const unpaginated: CallsQuery = { ...query };
+  delete unpaginated.limit;
+  delete unpaginated.offset;
+  const params = buildCallsParams(unpaginated);
+  params.set('format', format);
+  return `/calls/export?${params.toString()}`;
+}
+
+export function buildBenchmarkExportUrl(
+  runId: string,
+  format: 'csv' | 'json',
+  scope: 'summary' | 'prompts' | 'trials' = 'summary',
+): string {
+  const params = new URLSearchParams({ format });
+  if (format === 'csv') {
+    params.set('scope', scope);
+  }
+  return `/benchmarks/${encodeURIComponent(runId)}/export?${params.toString()}`;
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const match = header.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1].trim());
+  } catch {
+    return match[1].trim();
+  }
+}
+
+export async function downloadFromUrl(url: string, fallbackFilename: string): Promise<void> {
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(await readErrorDetail(resp, 'Export failed'));
+  }
+  const blob = await resp.blob();
+  const filename =
+    parseContentDispositionFilename(resp.headers.get('content-disposition')) ?? fallbackFilename;
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 export function formatDeltaPct(
   value: number | null | undefined,
   isBaseline = false,

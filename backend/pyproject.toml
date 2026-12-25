@@ -1,6 +1,6 @@
 [project]
 name = "local-ai-agent-monitor-backend"
-version = "0.4.0"
+version = "1.0.0"
 description = "Local Ollama timing proxy and SQLite WAL storage for Local AI Agent Monitor"
 requires-python = ">=3.11"
 dependencies = [

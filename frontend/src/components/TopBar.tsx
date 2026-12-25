@@ -1,6 +1,9 @@
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
+  Bell,
+  BellOff,
   CheckCircle2,
   History,
   Pause,
@@ -19,6 +22,9 @@ interface TopBarProps {
   paused: boolean;
   bufferedCount: number;
   onTogglePause: () => void;
+  alertsEnabled: boolean;
+  activeAlertCount: number;
+  onOpenAlertSettings: () => void;
 }
 
 export function TopBar({
@@ -29,6 +35,9 @@ export function TopBar({
   paused,
   bufferedCount,
   onTogglePause,
+  alertsEnabled,
+  activeAlertCount,
+  onOpenAlertSettings,
 }: TopBarProps) {
   return (
     <header className="topbar">
@@ -44,6 +53,7 @@ export function TopBar({
           <button
             type="button"
             className={`nav-tab ${activeTab === 'live' ? 'active' : ''}`}
+            aria-current={activeTab === 'live' ? 'page' : undefined}
             onClick={() => onSelectTab('live')}
           >
             <Radio size={13} aria-hidden="true" />
@@ -52,6 +62,7 @@ export function TopBar({
           <button
             type="button"
             className={`nav-tab ${activeTab === 'calls' ? 'active' : ''}`}
+            aria-current={activeTab === 'calls' ? 'page' : undefined}
             onClick={() => onSelectTab('calls')}
           >
             <History size={13} aria-hidden="true" />
@@ -60,6 +71,7 @@ export function TopBar({
           <button
             type="button"
             className={`nav-tab ${activeTab === 'benchmarks' ? 'active' : ''}`}
+            aria-current={activeTab === 'benchmarks' ? 'page' : undefined}
             onClick={() => onSelectTab('benchmarks')}
           >
             <BarChart3 size={13} aria-hidden="true" />
@@ -97,6 +109,30 @@ export function TopBar({
           )}
           <span>stream: {connection}</span>
         </span>
+
+        <button
+          type="button"
+          className={`alerts-btn ${
+            alertsEnabled && activeAlertCount > 0 ? 'warn' : !alertsEnabled ? 'muted' : ''
+          }`}
+          onClick={onOpenAlertSettings}
+          aria-haspopup="dialog"
+        >
+          {!alertsEnabled ? (
+            <BellOff size={12} aria-hidden="true" />
+          ) : activeAlertCount > 0 ? (
+            <AlertTriangle size={12} aria-hidden="true" />
+          ) : (
+            <Bell size={12} aria-hidden="true" />
+          )}
+          <span>
+            {!alertsEnabled
+              ? 'Alerts off'
+              : activeAlertCount > 0
+                ? `Alerts (${activeAlertCount})`
+                : 'Alerts'}
+          </span>
+        </button>
 
         <button
           type="button"

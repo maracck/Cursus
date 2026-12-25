@@ -1,11 +1,13 @@
-import { AlertTriangle, CheckCircle2, List, Slash, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, List, Slash, Snowflake, XCircle } from 'lucide-react';
+import { evaluateCallAlerts } from '../alerts';
 import { formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
-import type { ActiveCall, InferenceCall } from '../types';
+import type { ActiveCall, AlertThresholds, InferenceCall } from '../types';
 
 interface LiveCallFeedProps {
   activeCalls: ActiveCall[];
   calls: InferenceCall[];
   newCallIds: Set<string>;
+  thresholds: AlertThresholds;
   onSelectCall: (callId: string) => void;
 }
 
@@ -34,7 +36,13 @@ export function StatusBadge({ status }: { status: InferenceCall['status'] }) {
   );
 }
 
-export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: LiveCallFeedProps) {
+export function LiveCallFeed({
+  activeCalls,
+  calls,
+  newCallIds,
+  thresholds,
+  onSelectCall,
+}: LiveCallFeedProps) {
   return (
     <section className="panel" aria-label="Live call feed">
       <div className="panel-header">
@@ -93,7 +101,19 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                           : 'var(--text-muted)',
                     }}
                   >
-                    {call.model_vram_pct !== null ? `${call.model_vram_pct.toFixed(0)}%` : 'n/a'}
+                    {call.model_vram_pct !== null ? (
+                      <span className="inline-metric">
+                        {call.model_vram_pct.toFixed(0)}%
+                        {call.model_vram_pct < 100 && (
+                          <span className="badge warn" style={{ marginLeft: 5 }}>
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>spill</span>
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      'n/a'
+                    )}
                   </td>
                   <td className="num mono" style={{ color: 'var(--text-dim)' }}>
                     sampling…
@@ -109,13 +129,23 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
               {calls.map((call) => {
                 const isNew = newCallIds.has(call.id);
                 const unreliable = call.status === 'ok' && !call.is_reliable_tps;
+                const alerts = evaluateCallAlerts(call, thresholds);
                 const hwSum = call.hardware_summary;
                 const hasHw = hwSum != null && hwSum.sample_count > 0;
+                const rowAriaLabel = `Inspect ${call.model} call at ${formatTime(call.started_at)}, status ${call.status}, TPS ${formatNumber(call.tps, 1)}, TTFT ${formatMs(call.ttft_ms)}`;
                 return (
                   <tr
                     key={call.id}
                     className={isNew ? 'slide-in' : ''}
+                    tabIndex={0}
+                    aria-label={rowAriaLabel}
                     onClick={() => onSelectCall(call.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectCall(call.id);
+                      }
+                    }}
                   >
                     <td className="mono" style={{ color: 'var(--text-dim)' }}>
                       {formatTime(call.started_at)}
@@ -132,21 +162,59 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                     <td style={{ color: 'var(--text-muted)' }}>
                       {call.task_type ?? <span style={{ color: 'var(--text-dim)' }}>—</span>}
                     </td>
-                    <td className="num mono" style={{ color: unreliable ? 'var(--amber)' : 'var(--cyan)' }}>
-                      {formatNumber(call.tps, 1)}
-                      {unreliable && (
-                        <span title="Unreliable TPS (short reply, tool-call only, or non-streaming)" style={{ marginLeft: 4 }}>
-                          <AlertTriangle size={11} aria-hidden="true" />
-                        </span>
-                      )}
+                    <td
+                      className="num mono"
+                      style={{
+                        color: unreliable || alerts.lowTps ? 'var(--amber)' : 'var(--cyan)',
+                      }}
+                    >
+                      <span className="inline-metric">
+                        <span>{formatNumber(call.tps, 1)}</span>
+                        {unreliable && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title="Unreliable TPS (short reply, tool-call only, or non-streaming)"
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>unrel.</span>
+                          </span>
+                        )}
+                        {alerts.lowTps && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title={`Below minimum TPS threshold (${thresholds.minTps} tok/s)`}
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>low TPS</span>
+                          </span>
+                        )}
+                      </span>
                     </td>
-                    <td className="num mono">
-                      {formatMs(call.ttft_ms)}
-                      {call.is_cold_start && (
-                        <span className="badge warn" style={{ marginLeft: 6 }}>
-                          cold
-                        </span>
-                      )}
+                    <td
+                      className="num mono"
+                      style={{ color: alerts.highTtft ? 'var(--amber)' : undefined }}
+                    >
+                      <span className="inline-metric">
+                        <span>{formatMs(call.ttft_ms)}</span>
+                        {call.is_cold_start && (
+                          <span className="badge warn" style={{ marginLeft: 5 }}>
+                            <Snowflake size={10} aria-hidden="true" />
+                            <span>cold</span>
+                          </span>
+                        )}
+                        {alerts.highTtft && (
+                          <span
+                            className="badge warn"
+                            style={{ marginLeft: 5 }}
+                            title={`Above maximum TTFT threshold (${formatMs(thresholds.maxTtftMs)})`}
+                          >
+                            <AlertTriangle size={10} aria-hidden="true" />
+                            <span>high TTFT</span>
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td
                       className="num mono"
@@ -157,7 +225,19 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                             : 'var(--text-muted)',
                       }}
                     >
-                      {call.model_vram_pct !== null ? `${call.model_vram_pct.toFixed(0)}%` : 'n/a'}
+                      {call.model_vram_pct !== null ? (
+                        <span className="inline-metric">
+                          <span>{call.model_vram_pct.toFixed(0)}%</span>
+                          {call.model_vram_pct < 100 && (
+                            <span className="badge warn" style={{ marginLeft: 5 }}>
+                              <AlertTriangle size={10} aria-hidden="true" />
+                              <span>spill</span>
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        'n/a'
+                      )}
                     </td>
                     <td className="num mono" style={{ color: 'var(--text-muted)' }}>
                       {hasHw
