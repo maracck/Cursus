@@ -2,24 +2,29 @@
 
 Self-hosted dashboard and timing proxy for local **Ollama** inference calls on `127.0.0.1`.
 
-## Status: Phase 2 (Live Dashboard + SSE `/stream`)
+## Status: Phase 3 (Hardware Poller & Shared-Axis Timeline)
 
 - FastAPI timing proxy for:
   - `POST /v1/chat/completions` (OpenAI-compatible SSE & non-streaming)
   - `POST /api/chat` (native Ollama NDJSON & non-streaming)
+- Background hardware poller (`nvidia-ml-py` + `psutil`):
+  - Samples NVIDIA GPU utilization, VRAM used/total, GPU temperature, and host RAM every 500 ms during active calls (and wakes immediately when a call starts).
+  - Polls every 2 s while idle without persisting idle DB rows.
+  - Persists active-call samples to SQLite `hardware_samples` via the single-writer queue and matches them to calls with `sampled_at BETWEEN started_at AND completed_at`.
+  - Gracefully falls back to `psutil-only` (RAM only, GPU fields `n/a`) when NVML or an NVIDIA GPU is unavailable (including CI runners).
 - Monitoring & dashboard endpoints:
   - `GET /health`
-  - `GET /calls` (filterable by `agent_name`, `model`, `task_type`, `status`)
-  - `GET /calls/{id}`
-  - `GET /metrics` (aggregated TPS/TTFT by task type, model, and agent; excludes errors, cancellations, unreliable TPS, and cold starts from warm TTFT averages)
-  - `GET /system/hardware` (Ollama online status, version, loaded models & VRAM share; GPU poller arrives in Phase 3)
-  - `GET /stream` (Server-Sent Events: `snapshot`, `call_started`, `call_progress`, `call_completed`, `system_status`)
+  - `GET /calls` (filterable by `agent_name`, `model`, `task_type`, `status`; includes `hardware_summary`)
+  - `GET /calls/{id}` (includes matched `hardware_samples` and `hardware_summary`)
+  - `GET /metrics` (aggregated TPS/TTFT by task type, model, and agent; enriched `timeline` points and recent `hardware_samples`)
+  - `GET /system/hardware` (Ollama online status, version, loaded models & VRAM share, live hardware reading, `poller_active`)
+  - `GET /stream` (Server-Sent Events: `snapshot`, `call_started`, `call_progress`, `call_completed`, `hardware_sample`, `system_status`)
 - Dark mission-control React + TypeScript UI (`frontend/`):
-  - KPI tiles (`TPS`, `TTFT`, `Model VRAM`, `GPU / Temp` slot) with sparklines & eased tabular numbers
-  - Shared-axis TPS & Model VRAM timeline chart with hover tooltips
+  - KPI tiles (`TPS`, `TTFT`, `VRAM`, `GPU / Temp`) with sparklines, live NVML gauges, RAM spill badge, and eased tabular numbers
+  - Shared-axis TPS, GPU VRAM %, and GPU Util % timeline chart with time-window filters (`5m`, `15m`, `All`) and hover tooltips
   - Speed by task type horizontal bar chart
-  - Live streaming call feed with pulsing active calls, slide-in completed rows, and `Pause feed` buffering
-  - Searchable/filterable `Calls` view and slide-over call detail drawer
+  - Live streaming call feed showing model VRAM share and matched hardware load (`GPU %` / `Peak VRAM` or `n/a`), pulsing active calls, slide-in completed rows, and `Pause feed` buffering
+  - Searchable/filterable `Calls` view and slide-over call detail drawer with matched hardware summary, dual-series mini chart, and sample table
   - `Benchmarks` tab placeholder (Phase 4)
 - SQLite in **WAL mode** with a single-writer async queue and schema prepared for all V1 tables (`inference_calls`, `hardware_samples`, `benchmark_runs`, `benchmark_prompts`).
 - Strict localhost defaults (`127.0.0.1:8787` proxying to `http://127.0.0.1:11434`).
@@ -72,6 +77,10 @@ Environment variables:
 | `COLD_START_THRESHOLD_MS` | `500` | Cold-start threshold for `/api/chat` `load_ms` |
 | `UPSTREAM_TIMEOUT_S` | `300` | Timeout for upstream inference requests |
 | `METADATA_TIMEOUT_S` | `1.5` | Timeout for `/api/ps` and `/api/show` lookups |
+| `HARDWARE_POLLING_ENABLED` | `true` | Enable background GPU/VRAM/RAM/temperature poller |
+| `HARDWARE_POLL_INTERVAL_MS` | `500` | Sampling & persistence interval while calls are active |
+| `HARDWARE_IDLE_POLL_INTERVAL_MS` | `2000` | Live-only polling interval while no calls are active |
+| `HARDWARE_GPU_INDEX` | `0` | NVIDIA GPU index queried via NVML |
 
 Agent metadata headers (optional):
 

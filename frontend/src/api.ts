@@ -59,6 +59,16 @@ export function formatNumber(value: number | null | undefined, digits = 1): stri
   return value.toFixed(digits);
 }
 
+export function formatGiB(mb: number | null | undefined, digits = 2): string {
+  if (mb === null || mb === undefined || Number.isNaN(mb)) return 'n/a';
+  return `${(mb / 1024).toFixed(digits)} GiB`;
+}
+
+export function formatPct(value: number | null | undefined, digits = 0): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+  return `${value.toFixed(digits)}%`;
+}
+
 export function formatMs(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
   if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;

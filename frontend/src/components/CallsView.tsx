@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, Search } from 'lucide-react';
-import { fetchCalls, formatMs, formatNumber, formatTime } from '../api';
+import { fetchCalls, formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
 import type { InferenceCall } from '../types';
 import { StatusBadge } from './LiveCallFeed';
 
@@ -115,11 +115,15 @@ export function CallsView({ onSelectCall }: CallsViewProps) {
                 <th className="num">TTFT</th>
                 <th className="num">Load</th>
                 <th className="num">VRAM %</th>
+                <th className="num">GPU / Peak VRAM</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {calls.map((call) => (
+              {calls.map((call) => {
+                const hwSum = call.hardware_summary;
+                const hasHw = hwSum != null && hwSum.sample_count > 0;
+                return (
                 <tr key={call.id} onClick={() => onSelectCall(call.id)}>
                   <td className="mono" style={{ color: 'var(--text-dim)' }}>{formatTime(call.started_at)}</td>
                   <td>{call.agent_name ?? <span style={{ color: 'var(--text-dim)' }}>—</span>}</td>
@@ -143,9 +147,15 @@ export function CallsView({ onSelectCall }: CallsViewProps) {
                   <td className="num mono" style={{ color: call.model_vram_pct !== null && call.model_vram_pct < 100 ? 'var(--amber)' : 'var(--text-muted)' }}>
                     {call.model_vram_pct !== null ? `${call.model_vram_pct.toFixed(1)}%` : 'n/a'}
                   </td>
+                  <td className="num mono" style={{ color: 'var(--text-muted)' }}>
+                    {hasHw
+                      ? `${formatPct(hwSum.avg_gpu_util_pct, 0)} · ${formatGiB(hwSum.max_vram_used_mb, 2)}`
+                      : 'n/a'}
+                  </td>
                   <td><StatusBadge status={call.status} /></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

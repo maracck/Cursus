@@ -14,6 +14,7 @@ from app.adapters.ollama import OllamaAdapter
 from app.config import Settings, load_settings
 from app.db import DatabaseManager
 from app.events import LiveEventHub
+from app.hardware import HardwarePoller, HardwareReader, SystemHardwareReader
 from app.routes import calls, metrics, proxy, stream
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -23,6 +24,7 @@ FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 def create_app(
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,
+    hardware_reader: HardwareReader | None = None,
 ) -> FastAPI:
     resolved_settings = settings or load_settings()
 
@@ -44,24 +46,41 @@ def create_app(
             enricher=adapter.enrich_record,
             on_persisted=events.publish_call_completed,
         )
+        reader = hardware_reader or SystemHardwareReader(
+            gpu_index=resolved_settings.hardware_gpu_index,
+        )
+        poller = HardwarePoller(
+            reader=reader,
+            db=db,
+            events=events,
+            active_interval_ms=resolved_settings.hardware_poll_interval_ms,
+            idle_interval_ms=resolved_settings.hardware_idle_poll_interval_ms,
+            enabled=resolved_settings.hardware_polling_enabled,
+        )
+        events.set_on_call_started(poller.notify_call_started)
+
         await db.start()
+        await poller.start()
 
         app.state.settings = resolved_settings
         app.state.http_client = client
         app.state.events = events
         app.state.adapter = adapter
         app.state.db = db
+        app.state.poller = poller
 
         try:
             yield
         finally:
+            events.set_on_call_started(None)
+            await poller.stop()
             await db.stop()
             if owns_client:
                 await client.aclose()
 
     app = FastAPI(
         title="Local AI Agent Monitor Proxy",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
     app.add_middleware(

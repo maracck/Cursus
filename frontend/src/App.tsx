@@ -37,6 +37,8 @@ export function App() {
             />
             <TimelineChart
               timeline={stream.metrics.timeline}
+              hardwareSamples={stream.liveHardwareSamples}
+              vramTotalMb={stream.system.hardware?.vram_total_mb ?? null}
               onSelectCall={setSelectedCallId}
             />
             <div className="split-grid">

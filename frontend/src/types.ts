@@ -29,6 +29,8 @@ export interface InferenceCall {
   benchmark_prompt_id: string | null;
   started_at: number;
   completed_at: number;
+  hardware_summary?: HardwareSummary | null;
+  hardware_samples?: HardwareSample[];
 }
 
 export interface ActiveCall {
@@ -54,12 +56,33 @@ export interface LoadedModelInfo {
   model_vram_pct: number | null;
 }
 
-export interface HardwareReading {
+export interface HardwareSample {
+  id?: number;
   gpu_util_pct: number | null;
   vram_used_mb: number | null;
   ram_used_mb: number | null;
   temperature_c: number | null;
   sampled_at: number;
+}
+
+export interface HardwareSummary {
+  sample_count: number;
+  avg_gpu_util_pct: number | null;
+  max_gpu_util_pct: number | null;
+  avg_vram_used_mb: number | null;
+  max_vram_used_mb: number | null;
+  avg_ram_used_mb: number | null;
+  max_ram_used_mb: number | null;
+  avg_temperature_c: number | null;
+  max_temperature_c: number | null;
+}
+
+export interface HardwareReading extends HardwareSample {
+  vram_total_mb?: number | null;
+  ram_total_mb?: number | null;
+  gpu_name?: string | null;
+  backend?: string;
+  persisted?: boolean;
 }
 
 export interface SystemStatus {
@@ -128,6 +151,12 @@ export interface TimelinePoint {
   is_cold_start: boolean | null;
   is_reliable_tps: boolean;
   output_tokens: number | null;
+  avg_gpu_util_pct?: number | null;
+  max_vram_used_mb?: number | null;
+  avg_vram_used_mb?: number | null;
+  avg_ram_used_mb?: number | null;
+  avg_temperature_c?: number | null;
+  hardware_sample_count?: number;
 }
 
 export interface MetricsPayload {
@@ -136,6 +165,7 @@ export interface MetricsPayload {
   by_model: ModelMetric[];
   by_agent: AgentMetric[];
   timeline: TimelinePoint[];
+  hardware_samples?: HardwareSample[];
 }
 
 export interface SnapshotPayload {

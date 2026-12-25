@@ -15,7 +15,51 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import Settings
+from app.hardware import HardwareReader
 from app.main import create_app
+from app.models import HardwareReading, utc_now_ms
+
+
+class FakeHardwareReader(HardwareReader):
+    def __init__(
+        self,
+        *,
+        gpu_util_pct: float | None = 62.5,
+        vram_used_mb: float | None = 2450.0,
+        vram_total_mb: float | None = 4096.0,
+        ram_used_mb: float | None = 10240.0,
+        ram_total_mb: float | None = 16384.0,
+        temperature_c: float | None = 61.0,
+        gpu_name: str | None = "Fake RTX 2050",
+        backend: str = "nvml",
+    ) -> None:
+        self.gpu_util_pct = gpu_util_pct
+        self.vram_used_mb = vram_used_mb
+        self.vram_total_mb = vram_total_mb
+        self.ram_used_mb = ram_used_mb
+        self.ram_total_mb = ram_total_mb
+        self.temperature_c = temperature_c
+        self.gpu_name = gpu_name
+        self.backend = backend
+        self.read_count = 0
+        self.closed = False
+
+    def read(self) -> HardwareReading:
+        self.read_count += 1
+        return HardwareReading(
+            gpu_util_pct=self.gpu_util_pct,
+            vram_used_mb=self.vram_used_mb,
+            vram_total_mb=self.vram_total_mb,
+            ram_used_mb=self.ram_used_mb,
+            ram_total_mb=self.ram_total_mb,
+            temperature_c=self.temperature_c,
+            gpu_name=self.gpu_name,
+            backend=self.backend,
+            sampled_at=utc_now_ms(),
+        )
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _find_free_port() -> int:
@@ -435,6 +479,7 @@ class ProxyTestEnv:
     proxy_url: str
     proxy_app: FastAPI
     db_path: Path
+    hardware_reader: FakeHardwareReader | HardwareReader
 
     async def flush_db(self) -> None:
         # Wait for the queue owned by the uvicorn server's event loop to drain.
@@ -450,12 +495,21 @@ class ProxyTestEnv:
 def mock_env_factory(tmp_path: Path):
     servers: list[_ThreadedUvicorn] = []
 
-    def _create(*, store_prompts: bool = False, cold_start_threshold_ms: float = 500.0) -> ProxyTestEnv:
+    def _create(
+        *,
+        store_prompts: bool = False,
+        cold_start_threshold_ms: float = 500.0,
+        hardware_reader: HardwareReader | None = None,
+        hardware_polling_enabled: bool = True,
+        hardware_poll_interval_ms: int = 60,
+        hardware_idle_poll_interval_ms: int = 2000,
+    ) -> ProxyTestEnv:
         state = MockOllamaState()
         ollama_server = _ThreadedUvicorn(build_mock_ollama_app(state))
         ollama_server.start()
         servers.append(ollama_server)
 
+        reader = hardware_reader if hardware_reader is not None else FakeHardwareReader()
         db_path = tmp_path / f"monitor_{len(servers)}.db"
         settings = Settings(
             ollama_base_url=ollama_server.base_url,
@@ -464,8 +518,11 @@ def mock_env_factory(tmp_path: Path):
             cold_start_threshold_ms=cold_start_threshold_ms,
             upstream_timeout_s=10.0,
             metadata_timeout_s=1.0,
+            hardware_polling_enabled=hardware_polling_enabled,
+            hardware_poll_interval_ms=hardware_poll_interval_ms,
+            hardware_idle_poll_interval_ms=hardware_idle_poll_interval_ms,
         )
-        proxy_app = create_app(settings=settings)
+        proxy_app = create_app(settings=settings, hardware_reader=reader)
         proxy_server = _ThreadedUvicorn(proxy_app)
         proxy_server.start()
         servers.append(proxy_server)
@@ -475,6 +532,7 @@ def mock_env_factory(tmp_path: Path):
             proxy_url=proxy_server.base_url,
             proxy_app=proxy_app,
             db_path=db_path,
+            hardware_reader=reader,
         )
 
     yield _create

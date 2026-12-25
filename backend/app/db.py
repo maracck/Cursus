@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import sqlite3
 import statistics
@@ -10,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app.models import InferenceCallRecord
+from app.models import HardwareSampleRecord, InferenceCallRecord
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,16 @@ INSERT INTO inference_calls (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
+INSERT_HARDWARE_SAMPLE_SQL = """
+INSERT INTO hardware_samples (
+    gpu_util_pct,
+    vram_used_mb,
+    ram_used_mb,
+    temperature_c,
+    sampled_at
+) VALUES (?, ?, ?, ?, ?)
+"""
+
 
 def _configure_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode = WAL;")
@@ -143,6 +154,75 @@ def _median_or_none(values: list[float]) -> float | None:
     return round(float(statistics.median(values)), 2) if values else None
 
 
+def _max_or_none(values: list[float]) -> float | None:
+    return round(max(values), 2) if values else None
+
+
+def summarize_hardware_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    gpu_utils = [float(s["gpu_util_pct"]) for s in samples if s.get("gpu_util_pct") is not None]
+    vram_used = [float(s["vram_used_mb"]) for s in samples if s.get("vram_used_mb") is not None]
+    ram_used = [float(s["ram_used_mb"]) for s in samples if s.get("ram_used_mb") is not None]
+    temps = [float(s["temperature_c"]) for s in samples if s.get("temperature_c") is not None]
+    return {
+        "sample_count": len(samples),
+        "avg_gpu_util_pct": _avg_or_none(gpu_utils),
+        "max_gpu_util_pct": _max_or_none(gpu_utils),
+        "avg_vram_used_mb": _avg_or_none(vram_used),
+        "max_vram_used_mb": _max_or_none(vram_used),
+        "avg_ram_used_mb": _avg_or_none(ram_used),
+        "max_ram_used_mb": _max_or_none(ram_used),
+        "avg_temperature_c": _avg_or_none(temps),
+        "max_temperature_c": _max_or_none(temps),
+    }
+
+
+def _match_samples_to_intervals(
+    calls: list[dict[str, Any]],
+    samples: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Match sorted hardware samples (by sampled_at ASC) to each call's [started_at, completed_at]."""
+    if not calls or not samples:
+        return [[] for _ in calls]
+    timestamps = [int(s["sampled_at"]) for s in samples]
+    matched: list[list[dict[str, Any]]] = []
+    for call in calls:
+        start = int(call["started_at"])
+        end = int(call["completed_at"])
+        if end < start:
+            matched.append([])
+            continue
+        lo = bisect.bisect_left(timestamps, start)
+        hi = bisect.bisect_right(timestamps, end)
+        matched.append(samples[lo:hi])
+    return matched
+
+
+def _query_samples_in_range_on_conn(
+    conn: sqlite3.Connection,
+    started_at: int,
+    completed_at: int,
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, gpu_util_pct, vram_used_mb, ram_used_mb, temperature_c, sampled_at
+        FROM hardware_samples
+        WHERE sampled_at BETWEEN ? AND ?
+        ORDER BY sampled_at ASC, id ASC
+        """,
+        (started_at, completed_at),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _query_call_hardware_summary_on_conn(
+    conn: sqlite3.Connection,
+    started_at: int,
+    completed_at: int,
+) -> dict[str, Any]:
+    samples = _query_samples_in_range_on_conn(conn, started_at, completed_at)
+    return summarize_hardware_samples(samples)
+
+
 class DatabaseManager:
     def __init__(
         self,
@@ -153,7 +233,7 @@ class DatabaseManager:
         self.db_path = Path(db_path)
         self._enricher = enricher
         self._on_persisted = on_persisted
-        self._queue: asyncio.Queue[InferenceCallRecord | None] = asyncio.Queue()
+        self._queue: asyncio.Queue[InferenceCallRecord | HardwareSampleRecord | None] = asyncio.Queue()
         self._writer_executor: ThreadPoolExecutor | None = None
         self._writer_conn: sqlite3.Connection | None = None
         self._writer_task: asyncio.Task[None] | None = None
@@ -162,15 +242,28 @@ class DatabaseManager:
     def _init_writer_sync(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
         _configure_connection(conn)
         conn.executescript(SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
         conn.commit()
         self._writer_conn = conn
 
-    def _insert_call_sync(self, record: InferenceCallRecord) -> None:
+    def _insert_call_and_summarize_sync(self, record: InferenceCallRecord) -> dict[str, Any]:
         assert self._writer_conn is not None
         self._writer_conn.execute(INSERT_CALL_SQL, record.to_db_tuple())
+        self._writer_conn.commit()
+        call_dict = record.to_dict()
+        call_dict["hardware_summary"] = _query_call_hardware_summary_on_conn(
+            self._writer_conn,
+            record.started_at,
+            record.completed_at,
+        )
+        return call_dict
+
+    def _insert_hardware_sample_sync(self, sample: HardwareSampleRecord) -> None:
+        assert self._writer_conn is not None
+        self._writer_conn.execute(INSERT_HARDWARE_SAMPLE_SQL, sample.to_db_tuple())
         self._writer_conn.commit()
 
     def _close_writer_sync(self) -> None:
@@ -197,6 +290,10 @@ class DatabaseManager:
         """
         self._queue.put_nowait(record)
 
+    def enqueue_hardware_sample(self, sample: HardwareSampleRecord) -> None:
+        """Synchronously enqueue a hardware sample for background persistence."""
+        self._queue.put_nowait(sample)
+
     async def _writer_loop(self) -> None:
         loop = asyncio.get_running_loop()
         assert self._writer_executor is not None
@@ -206,23 +303,32 @@ class DatabaseManager:
                 self._queue.task_done()
                 break
             try:
+                if isinstance(item, HardwareSampleRecord):
+                    await loop.run_in_executor(
+                        self._writer_executor,
+                        self._insert_hardware_sample_sync,
+                        item,
+                    )
+                    continue
+
                 if self._enricher is not None:
                     try:
                         item = await self._enricher(item)
                     except Exception:
                         logger.exception("Failed to enrich inference call %s", item.id)
-                await loop.run_in_executor(
+                call_dict = await loop.run_in_executor(
                     self._writer_executor,
-                    self._insert_call_sync,
+                    self._insert_call_and_summarize_sync,
                     item,
                 )
                 if self._on_persisted is not None:
                     try:
-                        self._on_persisted(item.to_dict())
+                        self._on_persisted(call_dict)
                     except Exception:
                         logger.exception("on_persisted callback failed for call %s", item.id)
             except Exception:
-                logger.exception("Failed to persist inference call %s", item.id)
+                item_label = f"call {item.id}" if isinstance(item, InferenceCallRecord) else "hardware sample"
+                logger.exception("Failed to persist %s", item_label)
             finally:
                 self._queue.task_done()
 
@@ -293,7 +399,17 @@ class DatabaseManager:
                 "SELECT * FROM inference_calls WHERE id = ?",
                 (call_id,),
             ).fetchone()
-            return _row_to_dict(row) if row else None
+            if row is None:
+                return None
+            call = _row_to_dict(row)
+            samples = _query_samples_in_range_on_conn(
+                conn,
+                int(call["started_at"]),
+                int(call["completed_at"]),
+            )
+            call["hardware_samples"] = samples
+            call["hardware_summary"] = summarize_hardware_samples(samples)
+            return call
         finally:
             conn.close()
 
@@ -333,9 +449,56 @@ class DatabaseManager:
         conn = self._open_read_conn()
         try:
             rows = conn.execute(sql, params).fetchall()
-            return [_row_to_dict(r) for r in rows]
+            calls = [_row_to_dict(r) for r in rows]
+            if calls:
+                min_start = min(int(c["started_at"]) for c in calls)
+                max_end = max(int(c["completed_at"]) for c in calls)
+                range_samples = _query_samples_in_range_on_conn(conn, min_start, max_end)
+                matched = _match_samples_to_intervals(calls, range_samples)
+                for call, call_samples in zip(calls, matched, strict=True):
+                    call["hardware_summary"] = summarize_hardware_samples(call_samples)
+            return calls
         finally:
             conn.close()
+
+    def _list_hardware_samples_sync(
+        self,
+        limit: int,
+        since_ms: int | None,
+        until_ms: int | None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since_ms is not None:
+            clauses.append("sampled_at >= ?")
+            params.append(since_ms)
+        if until_ms is not None:
+            clauses.append("sampled_at <= ?")
+            params.append(until_ms)
+
+        sql = (
+            "SELECT id, gpu_util_pct, vram_used_mb, ram_used_mb, temperature_c, sampled_at "
+            "FROM hardware_samples"
+        )
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY sampled_at DESC, id DESC LIMIT ?"
+        params.append(limit)
+
+        conn = self._open_read_conn()
+        try:
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in reversed(rows)]
+        finally:
+            conn.close()
+
+    async def list_hardware_samples(
+        self,
+        limit: int = 300,
+        since_ms: int | None = None,
+        until_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._list_hardware_samples_sync, limit, since_ms, until_ms)
 
     async def list_calls(
         self,
@@ -360,6 +523,7 @@ class DatabaseManager:
         self,
         include_unreliable: bool,
         timeline_limit: int,
+        hardware_limit: int,
     ) -> dict[str, Any]:
         conn = self._open_read_conn()
         try:
@@ -373,6 +537,16 @@ class DatabaseManager:
                 ORDER BY started_at ASC, rowid ASC
                 """
             ).fetchall()
+            hw_rows = conn.execute(
+                """
+                SELECT id, gpu_util_pct, vram_used_mb, ram_used_mb, temperature_c, sampled_at
+                FROM hardware_samples
+                ORDER BY sampled_at DESC, id DESC
+                LIMIT ?
+                """,
+                (hardware_limit,),
+            ).fetchall()
+            hardware_samples = [dict(r) for r in reversed(hw_rows)]
         finally:
             conn.close()
 
@@ -530,6 +704,25 @@ class DatabaseManager:
             reverse=True,
         )
 
+        timeline = timeline_candidates[-timeline_limit:]
+        if timeline:
+            min_start = min(int(pt["started_at"]) for pt in timeline)
+            max_end = max(int(pt["completed_at"]) for pt in timeline)
+            conn = self._open_read_conn()
+            try:
+                range_samples = _query_samples_in_range_on_conn(conn, min_start, max_end)
+            finally:
+                conn.close()
+            matched_timeline = _match_samples_to_intervals(timeline, range_samples)
+            for pt, pt_samples in zip(timeline, matched_timeline, strict=True):
+                summary = summarize_hardware_samples(pt_samples)
+                pt["avg_gpu_util_pct"] = summary["avg_gpu_util_pct"]
+                pt["max_vram_used_mb"] = summary["max_vram_used_mb"]
+                pt["avg_vram_used_mb"] = summary["avg_vram_used_mb"]
+                pt["avg_ram_used_mb"] = summary["avg_ram_used_mb"]
+                pt["avg_temperature_c"] = summary["avg_temperature_c"]
+                pt["hardware_sample_count"] = summary["sample_count"]
+
         return {
             "summary": {
                 "total_calls": total_calls,
@@ -549,16 +742,19 @@ class DatabaseManager:
             "by_task_type": by_task_type,
             "by_model": by_model,
             "by_agent": by_agent,
-            "timeline": timeline_candidates[-timeline_limit:],
+            "timeline": timeline,
+            "hardware_samples": hardware_samples,
         }
 
     async def get_metrics(
         self,
         include_unreliable: bool = False,
         timeline_limit: int = 60,
+        hardware_limit: int = 300,
     ) -> dict[str, Any]:
         return await asyncio.to_thread(
             self._get_metrics_sync,
             include_unreliable,
             timeline_limit,
+            hardware_limit,
         )

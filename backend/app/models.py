@@ -106,3 +106,66 @@ class InferenceCallRecord:
             "started_at": self.started_at,
             "completed_at": self.completed_at,
         }
+
+
+@dataclass(slots=True)
+class HardwareSampleRecord:
+    gpu_util_pct: float | None = None
+    vram_used_mb: float | None = None
+    ram_used_mb: float | None = None
+    temperature_c: float | None = None
+    sampled_at: int = field(default_factory=utc_now_ms)
+
+    def to_db_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.gpu_util_pct,
+            self.vram_used_mb,
+            self.ram_used_mb,
+            self.temperature_c,
+            self.sampled_at,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "gpu_util_pct": self.gpu_util_pct,
+            "vram_used_mb": self.vram_used_mb,
+            "ram_used_mb": self.ram_used_mb,
+            "temperature_c": self.temperature_c,
+            "sampled_at": self.sampled_at,
+        }
+
+
+@dataclass(slots=True)
+class HardwareReading:
+    gpu_util_pct: float | None = None
+    vram_used_mb: float | None = None
+    vram_total_mb: float | None = None
+    ram_used_mb: float | None = None
+    ram_total_mb: float | None = None
+    temperature_c: float | None = None
+    gpu_name: str | None = None
+    backend: str = "psutil-only"
+    sampled_at: int = field(default_factory=utc_now_ms)
+
+    def to_sample_record(self) -> HardwareSampleRecord:
+        return HardwareSampleRecord(
+            gpu_util_pct=self.gpu_util_pct,
+            vram_used_mb=self.vram_used_mb,
+            ram_used_mb=self.ram_used_mb,
+            temperature_c=self.temperature_c,
+            sampled_at=self.sampled_at,
+        )
+
+    def to_dict(self, persisted: bool = False) -> dict[str, Any]:
+        return {
+            "gpu_util_pct": self.gpu_util_pct,
+            "vram_used_mb": self.vram_used_mb,
+            "vram_total_mb": self.vram_total_mb,
+            "ram_used_mb": self.ram_used_mb,
+            "ram_total_mb": self.ram_total_mb,
+            "temperature_c": self.temperature_c,
+            "gpu_name": self.gpu_name,
+            "backend": self.backend,
+            "sampled_at": self.sampled_at,
+            "persisted": persisted,
+        }

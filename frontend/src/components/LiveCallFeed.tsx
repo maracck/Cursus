@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, List, Slash, XCircle } from 'lucide-react';
-import { formatMs, formatNumber, formatTime } from '../api';
+import { formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
 import type { ActiveCall, InferenceCall } from '../types';
 
 interface LiveCallFeedProps {
@@ -60,6 +60,8 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                 <th>Task</th>
                 <th className="num">TPS</th>
                 <th className="num">TTFT</th>
+                <th className="num">VRAM %</th>
+                <th className="num">GPU / Peak</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -82,6 +84,20 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                     {call.output_chunks} ch
                   </td>
                   <td className="num mono">{formatMs(call.ttft_ms)}</td>
+                  <td
+                    className="num mono"
+                    style={{
+                      color:
+                        call.model_vram_pct !== null && call.model_vram_pct < 100
+                          ? 'var(--amber)'
+                          : 'var(--text-muted)',
+                    }}
+                  >
+                    {call.model_vram_pct !== null ? `${call.model_vram_pct.toFixed(0)}%` : 'n/a'}
+                  </td>
+                  <td className="num mono" style={{ color: 'var(--text-dim)' }}>
+                    sampling…
+                  </td>
                   <td>
                     <span className="badge live">
                       <span className="pulse-dot" aria-hidden="true" />
@@ -93,6 +109,8 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
               {calls.map((call) => {
                 const isNew = newCallIds.has(call.id);
                 const unreliable = call.status === 'ok' && !call.is_reliable_tps;
+                const hwSum = call.hardware_summary;
+                const hasHw = hwSum != null && hwSum.sample_count > 0;
                 return (
                   <tr
                     key={call.id}
@@ -129,6 +147,22 @@ export function LiveCallFeed({ activeCalls, calls, newCallIds, onSelectCall }: L
                           cold
                         </span>
                       )}
+                    </td>
+                    <td
+                      className="num mono"
+                      style={{
+                        color:
+                          call.model_vram_pct !== null && call.model_vram_pct < 100
+                            ? 'var(--amber)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {call.model_vram_pct !== null ? `${call.model_vram_pct.toFixed(0)}%` : 'n/a'}
+                    </td>
+                    <td className="num mono" style={{ color: 'var(--text-muted)' }}>
+                      {hasHw
+                        ? `${formatPct(hwSum.avg_gpu_util_pct, 0)} · ${formatGiB(hwSum.max_vram_used_mb, 1)}`
+                        : 'n/a'}
                     </td>
                     <td>
                       <StatusBadge status={call.status} />

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -10,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from app.adapters.ollama import OllamaAdapter
 from app.db import DatabaseManager
 from app.events import LiveEventHub
+from app.hardware import HardwarePoller
 
 router = APIRouter()
 
@@ -26,6 +28,7 @@ async def stream_events(request: Request) -> StreamingResponse:
     events: LiveEventHub = request.app.state.events
     db: DatabaseManager = request.app.state.db
     adapter: OllamaAdapter = request.app.state.adapter
+    poller: HardwarePoller = request.app.state.poller
 
     queue = events.subscribe()
 
@@ -39,20 +42,34 @@ async def stream_events(request: Request) -> StreamingResponse:
             snapshot = {
                 "system": {
                     **system_status,
-                    "hardware": None,
-                    "poller_active": False,
+                    "hardware": poller.latest_reading_dict(),
+                    "poller_active": poller.is_active,
                 },
                 "active_calls": events.get_active_calls(),
                 "recent_calls": recent_calls,
                 "metrics": metrics,
             }
             yield _format_sse("snapshot", snapshot)
+            last_status_emit = time.monotonic()
 
             while True:
                 if await request.is_disconnected():
                     break
+                remaining = KEEPALIVE_INTERVAL_S - (time.monotonic() - last_status_emit)
+                if remaining <= 0:
+                    status = await adapter.get_system_status()
+                    yield _format_sse(
+                        "system_status",
+                        {
+                            **status,
+                            "hardware": poller.latest_reading_dict(),
+                            "poller_active": poller.is_active,
+                        },
+                    )
+                    last_status_emit = time.monotonic()
+                    continue
                 try:
-                    msg = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_INTERVAL_S)
+                    msg = await asyncio.wait_for(queue.get(), timeout=max(0.05, remaining))
                     yield _format_sse(str(msg["event"]), msg["data"])
                 except asyncio.TimeoutError:
                     if await request.is_disconnected():
@@ -62,10 +79,11 @@ async def stream_events(request: Request) -> StreamingResponse:
                         "system_status",
                         {
                             **status,
-                            "hardware": None,
-                            "poller_active": False,
+                            "hardware": poller.latest_reading_dict(),
+                            "poller_active": poller.is_active,
                         },
                     )
+                    last_status_emit = time.monotonic()
         except asyncio.CancelledError:
             raise
         finally:

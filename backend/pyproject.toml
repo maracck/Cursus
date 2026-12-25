@@ -1,6 +1,6 @@
 [project]
 name = "local-ai-agent-monitor-backend"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local Ollama timing proxy and SQLite WAL storage for Local AI Agent Monitor"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,6 +8,8 @@ dependencies = [
     "uvicorn[standard]==0.58.0",
     "httpx==0.29.0",
     "pydantic==2.14.4",
+    "nvidia-ml-py==13.620.70",
+    "psutil==7.2.2",
 ]
 
 [project.optional-dependencies]

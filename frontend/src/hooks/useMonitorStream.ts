@@ -3,6 +3,7 @@ import { fetchMetrics } from '../api';
 import type {
   ActiveCall,
   CallProgressPayload,
+  HardwareReading,
   InferenceCall,
   MetricsPayload,
   SnapshotPayload,
@@ -30,6 +31,7 @@ const EMPTY_METRICS: MetricsPayload = {
   by_model: [],
   by_agent: [],
   timeline: [],
+  hardware_samples: [],
 };
 
 const EMPTY_SYSTEM: SystemStatus = {
@@ -45,6 +47,7 @@ interface PendingState {
   activeCalls: ActiveCall[];
   recentCalls: InferenceCall[];
   metrics: MetricsPayload;
+  liveHardwareSamples: HardwareReading[];
 }
 
 export interface MonitorStreamState {
@@ -53,6 +56,7 @@ export interface MonitorStreamState {
   activeCalls: ActiveCall[];
   recentCalls: InferenceCall[];
   metrics: MetricsPayload;
+  liveHardwareSamples: HardwareReading[];
   paused: boolean;
   bufferedCount: number;
   newCallIds: Set<string>;
@@ -61,6 +65,25 @@ export interface MonitorStreamState {
 }
 
 const MAX_RECENT_CALLS = 60;
+const MAX_HARDWARE_SAMPLES = 300;
+
+function mergeHardwareSample(
+  existing: HardwareReading[],
+  incoming: HardwareReading,
+): HardwareReading[] {
+  if (existing.length > 0 && existing[existing.length - 1].sampled_at === incoming.sampled_at) {
+    const updated = existing.slice();
+    updated[updated.length - 1] = incoming;
+    return updated;
+  }
+  const filtered = existing.filter((s) => s.sampled_at !== incoming.sampled_at);
+  filtered.push(incoming);
+  filtered.sort((a, b) => a.sampled_at - b.sampled_at);
+  if (filtered.length > MAX_HARDWARE_SAMPLES) {
+    return filtered.slice(-MAX_HARDWARE_SAMPLES);
+  }
+  return filtered;
+}
 
 export function useMonitorStream(): MonitorStreamState {
   const [connection, setConnection] = useState<StreamConnectionState>('connecting');
@@ -68,6 +91,7 @@ export function useMonitorStream(): MonitorStreamState {
   const [activeCalls, setActiveCalls] = useState<ActiveCall[]>([]);
   const [recentCalls, setRecentCalls] = useState<InferenceCall[]>([]);
   const [metrics, setMetrics] = useState<MetricsPayload>(EMPTY_METRICS);
+  const [liveHardwareSamples, setLiveHardwareSamples] = useState<HardwareReading[]>([]);
   const [paused, setPaused] = useState(false);
   const [bufferedCount, setBufferedCount] = useState(0);
   const [newCallIds, setNewCallIds] = useState<Set<string>>(() => new Set());
@@ -80,6 +104,7 @@ export function useMonitorStream(): MonitorStreamState {
     activeCalls: [],
     recentCalls: [],
     metrics: EMPTY_METRICS,
+    liveHardwareSamples: [],
   });
 
   const markRowNew = useCallback((callId: string) => {
@@ -120,6 +145,7 @@ export function useMonitorStream(): MonitorStreamState {
         setActiveCalls(snap.activeCalls);
         setRecentCalls(snap.recentCalls);
         setMetrics(snap.metrics);
+        setLiveHardwareSamples(snap.liveHardwareSamples);
         setBufferedCount(0);
       }
       return nextPaused;
@@ -143,11 +169,18 @@ export function useMonitorStream(): MonitorStreamState {
       source.addEventListener('snapshot', (evt) => {
         if (disposed) return;
         const data = JSON.parse((evt as MessageEvent<string>).data) as SnapshotPayload;
+        let seededSamples: HardwareReading[] = (data.metrics.hardware_samples ?? []).slice(
+          -MAX_HARDWARE_SAMPLES,
+        );
+        if (data.system.hardware) {
+          seededSamples = mergeHardwareSample(seededSamples, data.system.hardware);
+        }
         latestRef.current = {
           system: data.system,
           activeCalls: data.active_calls,
           recentCalls: data.recent_calls.slice(0, MAX_RECENT_CALLS),
           metrics: data.metrics,
+          liveHardwareSamples: seededSamples,
         };
         setConnection('live');
         if (!pausedRef.current) {
@@ -155,15 +188,42 @@ export function useMonitorStream(): MonitorStreamState {
           setActiveCalls(data.active_calls);
           setRecentCalls(data.recent_calls.slice(0, MAX_RECENT_CALLS));
           setMetrics(data.metrics);
+          setLiveHardwareSamples(seededSamples);
         }
       });
 
       source.addEventListener('system_status', (evt) => {
         if (disposed) return;
         const data = JSON.parse((evt as MessageEvent<string>).data) as SystemStatus;
-        latestRef.current.system = data;
+        const prevHw = latestRef.current.system.hardware;
+        const nextHw =
+          data.hardware && (!prevHw || data.hardware.sampled_at >= prevHw.sampled_at)
+            ? data.hardware
+            : prevHw ?? data.hardware;
+        const merged: SystemStatus = {
+          ...data,
+          hardware: nextHw,
+        };
+        latestRef.current.system = merged;
         // System online/offline status stays live even when the feed is paused.
-        setSystem(data);
+        setSystem(merged);
+      });
+
+      source.addEventListener('hardware_sample', (evt) => {
+        if (disposed) return;
+        const reading = JSON.parse((evt as MessageEvent<string>).data) as HardwareReading;
+        const nextSystem: SystemStatus = {
+          ...latestRef.current.system,
+          hardware: reading,
+          poller_active: true,
+        };
+        latestRef.current.system = nextSystem;
+        const nextSamples = mergeHardwareSample(latestRef.current.liveHardwareSamples, reading);
+        latestRef.current.liveHardwareSamples = nextSamples;
+        setSystem(nextSystem);
+        if (!pausedRef.current) {
+          setLiveHardwareSamples(nextSamples);
+        }
       });
 
       source.addEventListener('call_started', (evt) => {
@@ -249,6 +309,7 @@ export function useMonitorStream(): MonitorStreamState {
     activeCalls,
     recentCalls,
     metrics,
+    liveHardwareSamples,
     paused,
     bufferedCount,
     newCallIds,

@@ -1,8 +1,56 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Snowflake, X, XCircle } from 'lucide-react';
-import { fetchCallById, formatMs, formatNumber, formatTime } from '../api';
-import type { InferenceCall } from '../types';
+import { AlertTriangle, CheckCircle2, Cpu, Snowflake, X, XCircle } from 'lucide-react';
+import { fetchCallById, formatGiB, formatMs, formatNumber, formatPct, formatTime } from '../api';
+import type { HardwareSample, InferenceCall } from '../types';
 import { StatusBadge } from './LiveCallFeed';
+
+function HardwareMiniChart({ samples }: { samples: HardwareSample[] }) {
+  if (samples.length < 2) return null;
+
+  const w = 390;
+  const h = 84;
+  const padX = 6;
+  const padY = 8;
+  const iw = w - padX * 2;
+  const ih = h - padY * 2;
+
+  const minTs = samples[0].sampled_at;
+  const maxTs = samples[samples.length - 1].sampled_at;
+  const span = Math.max(maxTs - minTs, 1);
+  const getX = (ts: number) => padX + ((ts - minTs) / span) * iw;
+
+  const vramVals = samples
+    .map((s) => s.vram_used_mb)
+    .filter((v): v is number => v !== null);
+  const maxVram = vramVals.length > 0 ? Math.max(...vramVals, 1) * 1.1 : 1;
+
+  const gpuPts = samples
+    .filter((s): s is HardwareSample & { gpu_util_pct: number } => s.gpu_util_pct !== null)
+    .map((s) => `${getX(s.sampled_at).toFixed(1)},${(padY + ih - (Math.min(100, Math.max(0, s.gpu_util_pct)) / 100) * ih).toFixed(1)}`);
+
+  const vramPts = samples
+    .filter((s): s is HardwareSample & { vram_used_mb: number } => s.vram_used_mb !== null)
+    .map((s) => `${getX(s.sampled_at).toFixed(1)},${(padY + ih - (s.vram_used_mb / maxVram) * ih).toFixed(1)}`);
+
+  return (
+    <div className="hw-mini-chart-wrap">
+      <div className="hw-mini-legend mono">
+        <span style={{ color: 'var(--cyan)' }}>— GPU %</span>
+        <span style={{ color: 'var(--amber)' }}>— VRAM (MiB)</span>
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="hw-mini-svg" role="img" aria-label="Matched GPU and VRAM samples">
+        <line x1={padX} y1={padY + ih} x2={w - padX} y2={padY + ih} stroke="#1a222d" strokeWidth="1" />
+        <line x1={padX} y1={padY + ih / 2} x2={w - padX} y2={padY + ih / 2} stroke="#1a222d" strokeWidth="1" strokeDasharray="3 3" />
+        {vramPts.length >= 2 && (
+          <path d={`M ${vramPts.join(' L ')}`} fill="none" stroke="#f59e0b" strokeWidth="1.75" strokeLinejoin="round" />
+        )}
+        {gpuPts.length >= 2 && (
+          <path d={`M ${gpuPts.join(' L ')}`} fill="none" stroke="#22d3ee" strokeWidth="1.75" strokeLinejoin="round" />
+        )}
+      </svg>
+    </div>
+  );
+}
 
 interface CallDetailDrawerProps {
   callId: string | null;
@@ -182,12 +230,94 @@ export function CallDetailDrawer({ callId, onClose }: CallDetailDrawerProps) {
               )}
 
               <div>
-                <div className="detail-label" style={{ marginBottom: 4 }}>Matched Hardware Samples</div>
-                <div className="callout">
-                  <span style={{ color: 'var(--text-dim)' }}>
-                    Phase 3 will sample GPU util, VRAM, RAM, and temperature every 500 ms via NVML and match them to this call.
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <div className="detail-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Cpu size={11} aria-hidden="true" />
+                    <span>Matched Hardware Samples</span>
+                  </div>
+                  <span className="badge">{call.hardware_summary?.sample_count ?? 0} samples</span>
                 </div>
+
+                {!call.hardware_samples || call.hardware_samples.length === 0 ? (
+                  <div className="callout">
+                    <span style={{ color: 'var(--text-dim)' }}>
+                      No hardware samples matched this call window (<span className="mono">n/a</span>).
+                    </span>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="detail-grid">
+                      <div className="detail-cell">
+                        <span className="detail-label">GPU avg / peak</span>
+                        <span className="detail-value" style={{ color: 'var(--cyan)' }}>
+                          {formatPct(call.hardware_summary?.avg_gpu_util_pct, 0)} /{' '}
+                          {formatPct(call.hardware_summary?.max_gpu_util_pct, 0)}
+                        </span>
+                      </div>
+                      <div className="detail-cell">
+                        <span className="detail-label">VRAM avg / peak</span>
+                        <span className="detail-value" style={{ color: 'var(--amber)' }}>
+                          {formatGiB(call.hardware_summary?.avg_vram_used_mb, 2)} /{' '}
+                          {formatGiB(call.hardware_summary?.max_vram_used_mb, 2)}
+                        </span>
+                      </div>
+                      <div className="detail-cell">
+                        <span className="detail-label">RAM avg / peak</span>
+                        <span className="detail-value">
+                          {formatGiB(call.hardware_summary?.avg_ram_used_mb, 1)} /{' '}
+                          {formatGiB(call.hardware_summary?.max_ram_used_mb, 1)}
+                        </span>
+                      </div>
+                      <div className="detail-cell">
+                        <span className="detail-label">Temp avg / peak</span>
+                        <span className="detail-value">
+                          {call.hardware_summary?.avg_temperature_c != null
+                            ? `${call.hardware_summary.avg_temperature_c.toFixed(1)}°C`
+                            : 'n/a'}{' '}
+                          /{' '}
+                          {call.hardware_summary?.max_temperature_c != null
+                            ? `${call.hardware_summary.max_temperature_c.toFixed(1)}°C`
+                            : 'n/a'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <HardwareMiniChart samples={call.hardware_samples} />
+
+                    <div className="hw-table-scroll">
+                      <table className="data-table hw-mini-table">
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th className="num">GPU %</th>
+                            <th className="num">VRAM</th>
+                            <th className="num">RAM</th>
+                            <th className="num">Temp</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {call.hardware_samples.map((s, idx) => (
+                            <tr key={s.id ?? `${s.sampled_at}-${idx}`}>
+                              <td className="mono" style={{ color: 'var(--text-dim)' }}>
+                                {formatTime(s.sampled_at)}
+                              </td>
+                              <td className="num mono">{formatPct(s.gpu_util_pct, 0)}</td>
+                              <td className="num mono">{formatGiB(s.vram_used_mb, 2)}</td>
+                              <td className="num mono">{formatGiB(s.ram_used_mb, 1)}</td>
+                              <td className="num mono">
+                                {s.temperature_c != null ? `${s.temperature_c.toFixed(1)}°C` : 'n/a'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                      Samples reflect total machine load during this call&apos;s window (including overlapping calls).
+                    </div>
+                  </div>
+                )}
               </div>
 
               {call.prompt_text && (

@@ -169,8 +169,17 @@ async def test_system_hardware_endpoint(mock_env_factory) -> None:
         assert resp.status_code == 200
         data = resp.json()
         assert data["ollama_online"] is True
-        assert data["poller_active"] is False
-        assert data["hardware"] is None
+        assert data["poller_active"] is True
+        hw = data["hardware"]
+        assert hw is not None
+        assert hw["gpu_util_pct"] == 62.5
+        assert hw["vram_used_mb"] == 2450.0
+        assert hw["vram_total_mb"] == 4096.0
+        assert hw["ram_used_mb"] == 10240.0
+        assert hw["ram_total_mb"] == 16384.0
+        assert hw["temperature_c"] == 61.0
+        assert hw["gpu_name"] == "Fake RTX 2050"
+        assert hw["backend"] == "nvml"
         assert len(data["loaded_models"]) == 1
         assert data["loaded_models"][0]["name"] == "llama3.2:3b"
         assert data["loaded_models"][0]["model_vram_pct"] == 75.0

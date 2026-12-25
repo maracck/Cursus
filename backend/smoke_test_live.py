@@ -139,12 +139,28 @@ async def run_smoke_test() -> None:
                     raise TimeoutError("Timed out waiting for DB queue to drain")
                 await asyncio.sleep(0.05)
 
+            sys_resp = await client.get(f"{base_url}/system/hardware")
+            assert sys_resp.status_code == 200
+            sys_data = sys_resp.json()
+            print("\n=== Live /system/hardware ===")
+            print(json.dumps(sys_data, indent=2))
+            assert sys_data["poller_active"] is True, "Hardware poller is not active!"
+            hw_live = sys_data["hardware"]
+            assert hw_live is not None, "Expected live hardware reading!"
+            assert hw_live["ram_used_mb"] is not None, "Expected live RAM reading!"
+            assert hw_live["backend"] == "nvml", f"Expected nvml backend, got {hw_live['backend']}"
+            assert hw_live["gpu_util_pct"] is not None, "Expected live GPU util reading!"
+            assert hw_live["vram_used_mb"] is not None, "Expected live VRAM reading!"
+
             calls_resp = await client.get(f"{base_url}/calls", params={"agent_name": "smoke-test"})
             assert calls_resp.status_code == 200
             calls = calls_resp.json()["calls"]
             print(f"\n=== Recorded smoke-test calls ({len(calls)}) ===")
             smoke_calls = sorted(calls, key=lambda c: c["started_at"])[-2:]
             for c in smoke_calls:
+                detail_resp = await client.get(f"{base_url}/calls/{c['id']}")
+                assert detail_resp.status_code == 200
+                detail = detail_resp.json()
                 print(
                     json.dumps(
                         {
@@ -167,12 +183,23 @@ async def run_smoke_test() -> None:
                             "tps": round(c["tps"], 2) if c["tps"] is not None else None,
                             "tps_source": c["tps_source"],
                             "is_reliable_tps": c["is_reliable_tps"],
+                            "hardware_summary": detail["hardware_summary"],
+                            "hardware_samples_count": len(detail["hardware_samples"]),
                             "prompt_text": c["prompt_text"],
                             "response_text": c["response_text"],
                         },
                         indent=2,
                     )
                 )
+                assert len(detail["hardware_samples"]) >= 1, (
+                    f"Call {c['model']} had no matched hardware samples!"
+                )
+                assert detail["hardware_summary"]["sample_count"] == len(detail["hardware_samples"])
+
+            metrics_resp = await client.get(f"{base_url}/metrics")
+            assert metrics_resp.status_code == 200
+            metrics_data = metrics_resp.json()
+            assert len(metrics_data["hardware_samples"]) >= 1, "Expected /metrics hardware_samples!"
 
             assert len(smoke_calls) == 2, f"Expected 2 smoke calls, found {len(smoke_calls)}"
             for c in smoke_calls:

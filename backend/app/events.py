@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 
@@ -11,6 +12,13 @@ class LiveEventHub:
         self._queue_size = subscriber_queue_size
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._active_calls: dict[str, dict[str, Any]] = {}
+        self._on_call_started: Callable[[], None] | None = None
+
+    def set_on_call_started(self, callback: Callable[[], None] | None) -> None:
+        self._on_call_started = callback
+
+    def has_active_calls(self) -> bool:
+        return bool(self._active_calls)
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self._queue_size)
@@ -48,7 +56,12 @@ class LiveEventHub:
             "state": "streaming",
         }
         self._active_calls[call_id] = entry
+        if self._on_call_started is not None:
+            self._on_call_started()
         self.publish("call_started", dict(entry))
+
+    def publish_hardware_sample(self, reading: dict[str, Any]) -> None:
+        self.publish("hardware_sample", reading)
 
     def mark_call_progress(
         self,

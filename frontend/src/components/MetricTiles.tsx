@@ -1,5 +1,5 @@
 import { AlertTriangle, Clock, Cpu, Gauge, HardDrive, Zap } from 'lucide-react';
-import { formatMs, formatNumber } from '../api';
+import { formatGiB, formatMs, formatNumber } from '../api';
 import { useAnimatedNumber } from '../hooks/useAnimatedNumber';
 import type { MetricsPayload, SystemStatus } from '../types';
 
@@ -74,11 +74,28 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
     .map((pt) => pt.ttft_ms as number);
 
   const loadedModel = system.loaded_models[0] ?? null;
-  const vramPct = loadedModel?.model_vram_pct ?? null;
-  const animatedVramPct = useAnimatedNumber(vramPct);
-  const vramSpilling = vramPct !== null && vramPct < 100;
+  const modelVramPct = loadedModel?.model_vram_pct ?? null;
+  const vramSpilling = modelVramPct !== null && modelVramPct < 100;
 
   const hw = system.hardware;
+  const hasNvmlVram =
+    hw?.vram_used_mb != null && hw?.vram_total_mb != null && hw.vram_total_mb > 0;
+  const gpuVramPct = hasNvmlVram
+    ? Math.min(100, Math.max(0, (hw.vram_used_mb! / hw.vram_total_mb!) * 100))
+    : null;
+  const vramDisplayPct = gpuVramPct ?? modelVramPct;
+  const animatedVramPct = useAnimatedNumber(vramDisplayPct);
+  const vramHigh = gpuVramPct !== null && gpuVramPct >= 90;
+  const vramWarn = vramSpilling || vramHigh;
+
+  const gpuUtilPct = hw?.gpu_util_pct ?? null;
+  const animatedGpuUtil = useAnimatedNumber(gpuUtilPct);
+  const gpuHigh = gpuUtilPct !== null && gpuUtilPct >= 90;
+  const tempC = hw?.temperature_c ?? null;
+  const tempHigh = tempC !== null && tempC >= 80;
+  const compactGpuName = hw?.gpu_name
+    ? hw.gpu_name.replace(/^NVIDIA\s+GeForce\s+/i, '').replace(/^NVIDIA\s+/i, '')
+    : null;
 
   return (
     <section className="kpi-grid" aria-label="Live performance metrics">
@@ -127,35 +144,49 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
       <div className="kpi-tile">
         <div className="kpi-top">
           <span className="kpi-label">
-            <HardDrive size={13} color={vramSpilling ? 'var(--amber)' : 'var(--cyan)'} aria-hidden="true" />
-            <span>Model VRAM</span>
+            <HardDrive size={13} color={vramWarn ? 'var(--amber)' : 'var(--cyan)'} aria-hidden="true" />
+            <span>VRAM</span>
           </span>
           {vramSpilling ? (
             <span className="badge warn">
               <AlertTriangle size={10} aria-hidden="true" />
               <span>RAM spill</span>
             </span>
+          ) : hasNvmlVram ? (
+            <span className="kpi-tag">
+              {formatGiB(hw.vram_used_mb, 2)} / {formatGiB(hw.vram_total_mb, 1)}
+            </span>
           ) : (
-            <span className="kpi-tag">Phase 3: NVML</span>
+            <span className="kpi-tag">model share</span>
           )}
         </div>
         <div className="kpi-value-row">
-          <span className={`kpi-value ${vramSpilling ? 'amber' : ''}`}>
+          <span className={`kpi-value ${vramWarn ? 'amber' : ''}`}>
             {animatedVramPct !== null ? `${animatedVramPct.toFixed(1)}` : 'n/a'}
           </span>
           {animatedVramPct !== null && <span className="kpi-unit">%</span>}
         </div>
-        <div className="gauge-track" role="progressbar" aria-valuenow={vramPct ?? 0} aria-valuemin={0} aria-valuemax={100}>
+        <div
+          className="gauge-track"
+          role="progressbar"
+          aria-valuenow={vramDisplayPct ?? 0}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
           <div
-            className={`gauge-fill ${vramSpilling ? 'amber' : 'cyan'}`}
-            style={{ width: `${Math.min(100, Math.max(0, vramPct ?? 0))}%` }}
+            className={`gauge-fill ${vramWarn ? 'amber' : 'cyan'}`}
+            style={{ width: `${Math.min(100, Math.max(0, vramDisplayPct ?? 0))}%` }}
           />
         </div>
         <div className="kpi-sub mono">
-          <span>{loadedModel ? loadedModel.name : 'no model loaded'}</span>
-          <span>
-            {loadedModel?.size_vram_mb != null ? `${(loadedModel.size_vram_mb / 1024).toFixed(2)} GiB` : 'n/a'}
+          <span title={loadedModel ? loadedModel.name : undefined}>
+            {loadedModel && modelVramPct !== null
+              ? `model: ${modelVramPct.toFixed(0)}% VRAM`
+              : loadedModel
+                ? loadedModel.name
+                : 'idle'}
           </span>
+          <span>RAM {formatGiB(hw?.ram_used_mb, 1)}</span>
         </div>
       </div>
 
@@ -163,29 +194,54 @@ export function MetricTiles({ metrics, system, activeCallCount }: MetricTilesPro
       <div className="kpi-tile">
         <div className="kpi-top">
           <span className="kpi-label">
-            <Gauge size={13} color="var(--text-muted)" aria-hidden="true" />
+            <Gauge size={13} color={gpuHigh ? 'var(--amber)' : 'var(--text-muted)'} aria-hidden="true" />
             <span>GPU / Temp</span>
           </span>
-          <span className="kpi-tag">{system.poller_active ? '500ms' : 'Phase 3'}</span>
+          <span className="kpi-tag">
+            {system.poller_active
+              ? activeCallCount > 0
+                ? '500ms active'
+                : '2s idle'
+              : 'poller off'}
+          </span>
         </div>
         <div className="kpi-value-row">
-          <span className="kpi-value">
-            {hw?.gpu_util_pct != null ? `${hw.gpu_util_pct.toFixed(0)}` : 'n/a'}
+          <span className={`kpi-value ${gpuHigh ? 'amber' : ''}`}>
+            {animatedGpuUtil !== null ? `${animatedGpuUtil.toFixed(0)}` : 'n/a'}
           </span>
-          {hw?.gpu_util_pct != null && <span className="kpi-unit">%</span>}
+          {animatedGpuUtil !== null && <span className="kpi-unit">%</span>}
         </div>
-        <div className="gauge-track" role="progressbar" aria-valuenow={hw?.gpu_util_pct ?? 0} aria-valuemin={0} aria-valuemax={100}>
+        <div
+          className="gauge-track"
+          role="progressbar"
+          aria-valuenow={gpuUtilPct ?? 0}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
           <div
-            className="gauge-fill cyan"
-            style={{ width: `${Math.min(100, Math.max(0, hw?.gpu_util_pct ?? 0))}%` }}
+            className={`gauge-fill ${gpuHigh ? 'amber' : 'cyan'}`}
+            style={{ width: `${Math.min(100, Math.max(0, gpuUtilPct ?? 0))}%` }}
           />
         </div>
         <div className="kpi-sub mono">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <Cpu size={11} aria-hidden="true" />
-            {hw?.temperature_c != null ? `${hw.temperature_c.toFixed(1)} °C` : 'temp n/a'}
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              color: tempHigh ? 'var(--amber)' : undefined,
+            }}
+          >
+            {tempHigh ? (
+              <AlertTriangle size={11} aria-hidden="true" />
+            ) : (
+              <Cpu size={11} aria-hidden="true" />
+            )}
+            {tempC !== null ? `${tempC.toFixed(1)} °C` : 'temp n/a'}
           </span>
-          <span>{system.poller_active ? 'poller on' : 'poller pending'}</span>
+          <span title={hw?.gpu_name ?? undefined} className="truncate-label">
+            {compactGpuName ?? (hw?.backend === 'psutil-only' ? 'RAM-only' : 'n/a')}
+          </span>
         </div>
       </div>
     </section>
